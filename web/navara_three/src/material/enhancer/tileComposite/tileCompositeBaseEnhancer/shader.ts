@@ -23,12 +23,23 @@ const emitSlotMarker = (compactSlot: number): string =>
   EMIT_SHADER_DEBUG_COMMENTS ? `  ${compositeSlotMarker(compactSlot)}` : "";
 
 /**
- * Default raster sampler: a straight texture fetch tinted by the per-slot color.
+ * Default raster sampler: a texture fetch tinted by the per-slot color. With
+ * `uNearestTexel` it reads the one texel under the UV, whatever filter the
+ * texture has: a pick's layers hold ids, and a mix of two is an id no feature
+ * has. The reprojection moves the UV off the texel centers.
  * Composite layer enhancers can override this via
  * `CompositeShaderContributions.sampleProducer` (e.g. the elevation heatmap).
  */
 const defaultRasterSampleProducer = ({ k }: CompositeSlotContext): string => `
-    vec4 texColor${k} = texture2D(uTextures[${k}], texUv${k}) * vec4(uColors[${k}], 1.0);`;
+    vec4 texColor${k};
+    if (uNearestTexel) {
+      ivec2 size${k} = textureSize(uTextures[${k}], 0);
+      ivec2 texel${k} = ivec2(floor(texUv${k} * vec2(size${k})));
+      texColor${k} = texelFetch(uTextures[${k}], clamp(texel${k}, ivec2(0), size${k} - 1), 0);
+    } else {
+      texColor${k} = texture2D(uTextures[${k}], texUv${k});
+    }
+    texColor${k} *= vec4(uColors[${k}], 1.0);`;
 
 /**
  * Build the composite-pass fragment shader skeleton, driving the per-slot loop
@@ -74,6 +85,8 @@ uniform vec2 uLayerUvOffset[${numTextures}];
 uniform vec2 uLayerUvScale[${numTextures}];
 // Row of the slot's layer in the tile's settings texture; -1 without one.
 uniform int uSettingsRows[${numTextures}];
+// Read single texels rather than filtered ones (a pick composite).
+uniform bool uNearestTexel;
 uniform int uReproject[${numTextures}];
 uniform vec2 uReprojectTerrainLat[${numTextures}];
 // CPU-precomputed per-slot reprojection constants (see mutates.ts):

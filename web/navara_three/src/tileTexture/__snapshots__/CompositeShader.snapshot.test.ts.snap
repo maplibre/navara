@@ -19,6 +19,8 @@ uniform vec2 uLayerUvOffset[4];
 uniform vec2 uLayerUvScale[4];
 // Row of the slot's layer in the tile's settings texture; -1 without one.
 uniform int uSettingsRows[4];
+// Read single texels rather than filtered ones (a pick composite).
+uniform bool uNearestTexel;
 uniform int uReproject[4];
 uniform vec2 uReprojectTerrainLat[4];
 // CPU-precomputed per-slot reprojection constants (see mutates.ts):
@@ -98,7 +100,15 @@ void main() {
                    * step(0.0, texUv0.y) * step(texUv0.y, 1.0);
     }
 
-    vec4 texColor0 = texture2D(uTextures[0], texUv0) * vec4(uColors[0], 1.0);
+    vec4 texColor0;
+    if (uNearestTexel) {
+      ivec2 size0 = textureSize(uTextures[0], 0);
+      ivec2 texel0 = ivec2(floor(texUv0 * vec2(size0)));
+      texColor0 = texelFetch(uTextures[0], clamp(texel0, ivec2(0), size0 - 1), 0);
+    } else {
+      texColor0 = texture2D(uTextures[0], texUv0);
+    }
+    texColor0 *= vec4(uColors[0], 1.0);
 
     float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
     if (alpha0 > 0.01) {
@@ -154,7 +164,15 @@ void main() {
                    * step(0.0, texUv1.y) * step(texUv1.y, 1.0);
     }
 
-    vec4 texColor1 = texture2D(uTextures[1], texUv1) * vec4(uColors[1], 1.0);
+    vec4 texColor1;
+    if (uNearestTexel) {
+      ivec2 size1 = textureSize(uTextures[1], 0);
+      ivec2 texel1 = ivec2(floor(texUv1 * vec2(size1)));
+      texColor1 = texelFetch(uTextures[1], clamp(texel1, ivec2(0), size1 - 1), 0);
+    } else {
+      texColor1 = texture2D(uTextures[1], texUv1);
+    }
+    texColor1 *= vec4(uColors[1], 1.0);
 
     float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
     if (alpha1 > 0.01) {
@@ -210,7 +228,15 @@ void main() {
                    * step(0.0, texUv2.y) * step(texUv2.y, 1.0);
     }
 
-    vec4 texColor2 = texture2D(uTextures[2], texUv2) * vec4(uColors[2], 1.0);
+    vec4 texColor2;
+    if (uNearestTexel) {
+      ivec2 size2 = textureSize(uTextures[2], 0);
+      ivec2 texel2 = ivec2(floor(texUv2 * vec2(size2)));
+      texColor2 = texelFetch(uTextures[2], clamp(texel2, ivec2(0), size2 - 1), 0);
+    } else {
+      texColor2 = texture2D(uTextures[2], texUv2);
+    }
+    texColor2 *= vec4(uColors[2], 1.0);
 
     float alpha2 = texColor2.a * uOpacities[2] * inBounds2;
     if (alpha2 > 0.01) {
@@ -266,7 +292,15 @@ void main() {
                    * step(0.0, texUv3.y) * step(texUv3.y, 1.0);
     }
 
-    vec4 texColor3 = texture2D(uTextures[3], texUv3) * vec4(uColors[3], 1.0);
+    vec4 texColor3;
+    if (uNearestTexel) {
+      ivec2 size3 = textureSize(uTextures[3], 0);
+      ivec2 texel3 = ivec2(floor(texUv3 * vec2(size3)));
+      texColor3 = texelFetch(uTextures[3], clamp(texel3, ivec2(0), size3 - 1), 0);
+    } else {
+      texColor3 = texture2D(uTextures[3], texUv3);
+    }
+    texColor3 *= vec4(uColors[3], 1.0);
 
     float alpha3 = texColor3.a * uOpacities[3] * inBounds3;
     if (alpha3 > 0.01) {
@@ -312,6 +346,8 @@ uniform vec2 uLayerUvOffset[4];
 uniform vec2 uLayerUvScale[4];
 // Row of the slot's layer in the tile's settings texture; -1 without one.
 uniform int uSettingsRows[4];
+// Read single texels rather than filtered ones (a pick composite).
+uniform bool uNearestTexel;
 uniform int uReproject[4];
 uniform vec2 uReprojectTerrainLat[4];
 // CPU-precomputed per-slot reprojection constants (see mutates.ts):
@@ -1057,6 +1093,8 @@ uniform vec2 uLayerUvOffset[2];
 uniform vec2 uLayerUvScale[2];
 // Row of the slot's layer in the tile's settings texture; -1 without one.
 uniform int uSettingsRows[2];
+// Read single texels rather than filtered ones (a pick composite).
+uniform bool uNearestTexel;
 uniform int uReproject[2];
 uniform vec2 uReprojectTerrainLat[2];
 // CPU-precomputed per-slot reprojection constants (see mutates.ts):
@@ -1543,6 +1581,8 @@ uniform vec2 uLayerUvOffset[2];
 uniform vec2 uLayerUvScale[2];
 // Row of the slot's layer in the tile's settings texture; -1 without one.
 uniform int uSettingsRows[2];
+// Read single texels rather than filtered ones (a pick composite).
+uniform bool uNearestTexel;
 uniform int uReproject[2];
 uniform vec2 uReprojectTerrainLat[2];
 // CPU-precomputed per-slot reprojection constants (see mutates.ts):
@@ -1622,7 +1662,15 @@ void main() {
                    * step(0.0, texUv0.y) * step(texUv0.y, 1.0);
     }
 
-    vec4 texColor0 = texture2D(uTextures[0], texUv0) * vec4(uColors[0], 1.0);
+    vec4 texColor0;
+    if (uNearestTexel) {
+      ivec2 size0 = textureSize(uTextures[0], 0);
+      ivec2 texel0 = ivec2(floor(texUv0 * vec2(size0)));
+      texColor0 = texelFetch(uTextures[0], clamp(texel0, ivec2(0), size0 - 1), 0);
+    } else {
+      texColor0 = texture2D(uTextures[0], texUv0);
+    }
+    texColor0 *= vec4(uColors[0], 1.0);
 
     if (uIsHillshades[0]) {
       texColor0 = vec4(0.0);
@@ -1681,7 +1729,15 @@ void main() {
                    * step(0.0, texUv1.y) * step(texUv1.y, 1.0);
     }
 
-    vec4 texColor1 = texture2D(uTextures[1], texUv1) * vec4(uColors[1], 1.0);
+    vec4 texColor1;
+    if (uNearestTexel) {
+      ivec2 size1 = textureSize(uTextures[1], 0);
+      ivec2 texel1 = ivec2(floor(texUv1 * vec2(size1)));
+      texColor1 = texelFetch(uTextures[1], clamp(texel1, ivec2(0), size1 - 1), 0);
+    } else {
+      texColor1 = texture2D(uTextures[1], texUv1);
+    }
+    texColor1 *= vec4(uColors[1], 1.0);
 
     if (uIsHillshades[1]) {
       texColor1 = vec4(0.0);
@@ -1751,6 +1807,8 @@ uniform vec2 uLayerUvOffset[2];
 uniform vec2 uLayerUvScale[2];
 // Row of the slot's layer in the tile's settings texture; -1 without one.
 uniform int uSettingsRows[2];
+// Read single texels rather than filtered ones (a pick composite).
+uniform bool uNearestTexel;
 uniform int uReproject[2];
 uniform vec2 uReprojectTerrainLat[2];
 // CPU-precomputed per-slot reprojection constants (see mutates.ts):
@@ -1855,7 +1913,15 @@ void main() {
                    * step(0.0, texUv0.y) * step(texUv0.y, 1.0);
     }
 
-    vec4 texColor0 = texture2D(uTextures[0], texUv0) * vec4(uColors[0], 1.0);
+    vec4 texColor0;
+    if (uNearestTexel) {
+      ivec2 size0 = textureSize(uTextures[0], 0);
+      ivec2 texel0 = ivec2(floor(texUv0 * vec2(size0)));
+      texColor0 = texelFetch(uTextures[0], clamp(texel0, ivec2(0), size0 - 1), 0);
+    } else {
+      texColor0 = texture2D(uTextures[0], texUv0);
+    }
+    texColor0 *= vec4(uColors[0], 1.0);
 
     float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
     if (alpha0 > 0.01) {
@@ -1911,7 +1977,15 @@ void main() {
                    * step(0.0, texUv1.y) * step(texUv1.y, 1.0);
     }
 
-    vec4 texColor1 = texture2D(uTextures[1], texUv1) * vec4(uColors[1], 1.0);
+    vec4 texColor1;
+    if (uNearestTexel) {
+      ivec2 size1 = textureSize(uTextures[1], 0);
+      ivec2 texel1 = ivec2(floor(texUv1 * vec2(size1)));
+      texColor1 = texelFetch(uTextures[1], clamp(texel1, ivec2(0), size1 - 1), 0);
+    } else {
+      texColor1 = texture2D(uTextures[1], texUv1);
+    }
+    texColor1 *= vec4(uColors[1], 1.0);
 
     float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
     if (alpha1 > 0.01) {

@@ -54,8 +54,7 @@ type RasterSlot = {
  * A {@link DrapeResolver} for a terrain tile's raster layers, which keeps the
  * tile's baked drape render targets: unlike the vector bakes, a raster bake
  * stays valid in its own target across composites, so a composite asked for
- * by a material update, a pick or a vector change reads it without baking
- * again.
+ * by a material update or a vector change reads it without baking again.
  */
 export type RasterDrapeResolver = DrapeResolver & {
   /**

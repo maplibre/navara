@@ -27,6 +27,12 @@
  * - undrawnSlotHidden: a vector slot none of whose sources has a scene with
  *   a mesh, and a raster slot without sources, is not composited.
  * - drawnSlotShown: a slot the model draws is composited.
+ * - pickEveryDraw: each draw of a tile in a pick render composites its vector
+ *   slots, and no raster slot, into the shared pick atlas in the same call,
+ *   and the tile's outputs read that atlas, or nothing when no vector slot
+ *   draws.
+ * - pickKeepsDisplay: a pick render leaves each tile's own atlas, what it
+ *   holds, its settings texture and its dirty state as they were.
  *
  * Assumptions, each a guarantee of the real edge:
  * - A texture leaves `loadedTexs` only together with a raster revision bump
@@ -41,7 +47,12 @@
  * tile's raster targets reused by every tile (ownRasterTarget), a raster
  * bake leaving out a slot's last loaded source (labelsMatchModel), a vector
  * slot with nothing drawn shown on the empty texture (undrawnSlotHidden),
- * the second vector slot hidden (drawnSlotShown).
+ * the second vector slot hidden (drawnSlotShown), the outputs reading the
+ * tile's own atlas in a pick render, or a second draw in it not composited
+ * (pickEveryDraw), a pick marking the tile dirty (pickKeepsDisplay).
+ *
+ * The exploration's draped meshes have no pick hooks; that those of the
+ * feature meshes ask for no display composite has a test of its own.
  *
  * Main's per-tile targets pass ownRasterTarget, labelsMatchModel and
  * drawnSlotShown on this exploration, fail freshForThisCall (a composite
@@ -60,14 +71,21 @@ import {
   Texture,
   Vector2,
   WebGLRenderTarget,
+  type BufferGeometry,
+  type Material,
+  type Object3DEventMap,
 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
 import { TexturizedSceneByTileCoordinates, TileScene } from "../../scene";
 import { createTestTileHandler } from "../../test-utils/engine";
+import { DEFAULT_LAYER_SETTINGS } from "../../tileTexture/layerSettings";
 import type { SlotPlan } from "../../tileTexture/SlotPlanner";
 import { TileTextureCompositor } from "../../tileTexture/TileTextureCompositor";
 import type { AtlasFactory, CompositeAtlas } from "../../tileTexture/types";
+import { BatchedFeatureMesh } from "../batchedFeature";
+import { PolygonMesh } from "../polygon";
+import { PolylineMesh } from "../polyline";
 
 import { TileMesh } from ".";
 
@@ -262,6 +280,7 @@ function makeView(count: number) {
   const composites: {
     handle: bigint;
     call: number;
+    pick: boolean;
     layers: { absSlot: number; texture: Texture }[];
   }[] = [];
   const run = compositor.runCompositePassIfDirty.bind(compositor);
@@ -269,9 +288,20 @@ function makeView(count: number) {
     composites.push({
       handle,
       call: rec.state.call,
+      pick: false,
       layers: layersOf(plan),
     });
     return run(handle, plan, ...rest);
+  };
+  const runPick = compositor.compositePick.bind(compositor);
+  compositor.compositePick = (handle, plan) => {
+    composites.push({
+      handle,
+      call: rec.state.call,
+      pick: true,
+      layers: layersOf(plan),
+    });
+    runPick(handle, plan);
   };
 
   return {
@@ -377,6 +407,44 @@ function drapedMesh() {
   return new Mesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial());
 }
 
+type PickableDrapedMesh = Mesh<
+  BufferGeometry,
+  Material,
+  Object3DEventMap & { needsUpdate: object }
+> &
+  Pick<
+    BatchedFeatureMesh,
+    "needsUpdate" | "onAfterPicking" | "onBeforePicking"
+  >;
+
+/** A feature mesh with its real pick hooks, over a stand-in for the material
+ * `setupMaterial` builds from Rust's. */
+function pickableDrapedMesh(FeatureMesh: unknown): PickableDrapedMesh {
+  const material = new MeshBasicMaterial();
+  material.userData.uPickable = { value: 0 };
+  const mesh = new (
+    FeatureMesh as new (...args: unknown[]) => PickableDrapedMesh
+  )(
+    ...(FeatureMesh === BatchedFeatureMesh
+      ? [new BoxGeometry(1, 1, 1), material]
+      : [{}]),
+  );
+  Object.assign(mesh, {
+    _enhancedMaterial: {
+      update: () => {},
+      states: () => ({ width: 2 }),
+      mutates: () => ({
+        setPickingCoord: () => {},
+        water: { waves: () => undefined },
+      }),
+    },
+  });
+  for (const [key, value] of Object.entries(DEFAULT_LAYER_SETTINGS)) {
+    Object.defineProperty(mesh, key, { value });
+  }
+  return mesh;
+}
+
 /** The labels the model says tile `handle`'s slot `absSlot` draws now, or
  * undefined when the slot draws nothing. */
 function expectedLabels(
@@ -406,6 +474,8 @@ function expectedLabels(
     return labels.size > 0 ? labels : undefined;
   }
   if (absSlot !== COLOR_SLOT && absSlot !== HEATMAP_SLOT) return undefined;
+  // A raster has nothing to pick.
+  if (view.rec.state.pick) return undefined;
   const ordinal = absSlot === COLOR_SLOT ? 0 : 1;
   const sources = (view.rasterSources.get(handle) ?? []).filter(
     (s) => s.ordinal === ordinal,
@@ -469,6 +539,54 @@ function checkComposite(
     }
   }
   return violations;
+}
+
+/** Check the outputs tile `i` is drawn with in a pick render, right after its
+ * `onBeforeRender` call, against pickEveryDraw. */
+function checkPickOutputs(
+  view: ReturnType<typeof makeView>,
+  i: number,
+): string[] {
+  const { handle } = view.tiles[i];
+  const { call } = view.rec.state;
+  const composite = view.composites[view.composites.length - 1];
+  if (!composite?.pick || composite.call !== call) {
+    return [`pickEveryDraw: tile ${handle} was drawn without a pick composite`];
+  }
+  const entry = view.compositor.cache.getEntry(handle);
+  const { color, attr } = entry?.outputs ?? {};
+  if (composite.layers.length === 0) {
+    return color === null && attr === null
+      ? []
+      : [
+          `pickEveryDraw: tile ${handle} has nothing to pick but reads an atlas`,
+        ];
+  }
+  const target = color && view.rec.targetOfTexture.get(color);
+  return target &&
+    target !== entry?.atlas?.target &&
+    attr === (target as WebGLRenderTarget).textures[1] &&
+    view.rec.content.get(target)?.call === call
+    ? []
+    : [
+        `pickEveryDraw: tile ${handle} reads no atlas composited in call ${call}`,
+      ];
+}
+
+/** What a pick render must leave as it was, per tile. */
+function displayState(view: ReturnType<typeof makeView>) {
+  return view.tiles.map(({ handle }) => {
+    const entry = view.compositor.cache.getEntry(handle);
+    const atlas = entry?.atlas?.target;
+    return [
+      atlas,
+      atlas && view.rec.content.get(atlas)?.call,
+      entry?.outputs.color,
+      entry?.settings.texture,
+      entry?.settings.texture?.version,
+      [...(entry?.dirty ?? [])].join(),
+    ];
+  });
 }
 
 /** Whether `object` holds a render target in one of its own fields. */
@@ -576,7 +694,7 @@ describe("TileMesh drape bakes into the compositor's shared targets", () => {
     expect(view.rec.state.drawn.size - drawnBefore).toBe(0);
   });
 
-  it("bakes no raster drape again on material updates, picks or vector changes", () => {
+  it("bakes no raster drape again on material updates, picks or vector changes, and composites nothing for the frame after a pick", () => {
     const view = makeView(1);
     view.scenes.add(10n, "a", drapedMesh(), 0);
     view.handVector(0, [{ layer: "a", handle: 10n }]);
@@ -613,10 +731,12 @@ describe("TileMesh drape bakes into the compositor's shared targets", () => {
       tile.onBeforePicking();
       view.rec.state.pick = true;
       view.render(0);
+      expect(checkComposite(view)).toEqual([]);
       tile.onAfterPicking();
       view.rec.state.pick = false;
+      const composites = view.composites.length;
       view.render(0);
-      expect(checkComposite(view)).toEqual([]);
+      expect(view.composites).toHaveLength(composites);
     }
     const afterPicks = bakes();
     for (let k = 0; k < 5; k++) {
@@ -629,7 +749,7 @@ describe("TileMesh drape bakes into the compositor's shared targets", () => {
     // [raster bakes, vector bakes]
     expect([afterMaterial, afterPicks, afterVectorChanges]).toEqual([
       [0, 5],
-      [0, 10],
+      [0, 5],
       [0, 5],
     ]);
   });
@@ -652,6 +772,91 @@ describe("TileMesh drape bakes into the compositor's shared targets", () => {
       ATLAS_BYTES + SETTINGS_BYTES + TARGET_BYTES,
     );
     expect(view.compositor.fixedGpuBytes()).toBe(2 * TARGET_BYTES + MSAA_BYTES);
+  });
+
+  it("gives each draw of a tile in a pick render the tile's own ids, also when the render draws it twice, and its display back after", () => {
+    const view = makeView(3);
+    for (const [i, handle] of [10n, 11n].entries()) {
+      view.scenes.add(handle, "a", drapedMesh(), 0);
+      view.handVector(i, [{ layer: "a", handle }]);
+    }
+    // The third tile drapes a raster only.
+    view.loadTexture("1_0");
+    view.handRaster(2, [{ ordinal: 0, id: "1_0" }]);
+    for (const i of [0, 1, 2]) view.render(i);
+    const before = displayState(view);
+    const reported = view.reportDrapeGpuBytes.mock.calls.length;
+
+    view.rec.state.pick = true;
+    for (const tile of view.tiles) tile.onBeforePicking();
+    for (const i of [0, 1, 2, 0, 1, 2]) {
+      view.render(i);
+      expect(checkPickOutputs(view, i)).toEqual([]);
+      expect(checkComposite(view)).toEqual([]);
+    }
+    for (const tile of view.tiles) tile.onAfterPicking();
+    view.rec.state.pick = false;
+
+    expect(displayState(view)).toEqual(before);
+    expect(view.reportDrapeGpuBytes).toHaveBeenCalledTimes(reported);
+    // One pick atlas for the three tiles, beside the vector target.
+    expect(view.compositor.fixedGpuBytes()).toBe(
+      TARGET_BYTES + MSAA_BYTES + ATLAS_BYTES,
+    );
+  });
+
+  it.each([
+    ["a polygon", PolygonMesh],
+    ["a polyline", PolylineMesh],
+    ["another batched feature", BatchedFeatureMesh],
+  ])(
+    "composites nothing for the frame after a pick that also stages the draped mesh, %s",
+    (_name, FeatureMesh) => {
+      const view = makeView(1);
+      const mesh = pickableDrapedMesh(FeatureMesh);
+      view.scenes.add(10n, "a", mesh, 0);
+      // As `processFeatureAdded` does for a texturized feature: a change of
+      // the mesh bakes and composites its tiles again.
+      mesh.addEventListener("needsUpdate", () => {
+        view.scenes.markDirty(10n, "a");
+      });
+      view.handVector(0, [{ layer: "a", handle: 10n }]);
+      view.render(0);
+      const display = () => view.composites.filter((c) => !c.pick).length;
+      expect(display()).toBe(1);
+
+      // `PickHelper` stages every pickable, the meshes in tile scenes too.
+      mesh.onBeforePicking();
+      view.tiles[0].onBeforePicking();
+      view.render(0);
+      mesh.onAfterPicking();
+      view.tiles[0].onAfterPicking();
+      view.render(0);
+
+      expect(view.composites).toHaveLength(2);
+      expect(display()).toBe(1);
+
+      // The listener is live: a real change composites once more.
+      mesh.needsUpdate();
+      view.render(0);
+      expect(display()).toBe(2);
+    },
+  );
+
+  it("does not count a pick as a drawn frame", () => {
+    const view = makeView(1);
+    view.scenes.add(10n, "a", drapedMesh(), 0);
+    view.handVector(0, [{ layer: "a", handle: 10n }]);
+    view.render(0);
+    view.afterFrame();
+
+    view.tiles[0].onBeforePicking();
+    view.render(0);
+    view.tiles[0].onAfterPicking();
+    // The next frame does not draw the tile.
+    view.afterFrame();
+
+    expect(view.compositor.outputsGpuBytes(1n)).toBe(0);
   });
 
   it("takes no atlas for a tile with nothing to composite and no watermask, and reports none", () => {
@@ -833,6 +1038,7 @@ type Reached =
   | "colorComposited"
   | "heatmapComposited"
   | "pickComposited"
+  | "pickDrewNothing"
   | "forcedComposite"
   | "sharedTargetOverwritten"
   | "rasterBakeKept"
@@ -857,25 +1063,32 @@ function explore(actions: Action[], reached: Set<Reached>): string[] {
     ]).join("|");
   const frame = (drawn: number[], pick: boolean) => {
     view.rec.state.pick = pick;
+    const display = pick ? displayState(view) : undefined;
     if (pick) {
       for (const tile of view.tiles) tile.onBeforePicking();
     }
     // A shared target another tile baked earlier in this frame.
     const bakedThisFrame = new Set<object>();
-    for (const i of drawn) {
+    // A pick render draws the terrain again for the draped meshes' depth.
+    for (const i of pick ? [...drawn, ...drawn] : drawn) {
       const composites = view.composites.length;
       view.render(i);
+      if (pick) violations.push(...checkPickOutputs(view, i));
       if (view.composites.length === composites) continue;
       const composite = view.composites[view.composites.length - 1];
       violations.push(...checkComposite(view, composite));
-      if (released.delete(i)) reached.add("releasedRedrawn");
-      if (composite.layers.length === 0) reached.add("nothingToComposite");
-      const vector = composite.layers.some((l) => l.absSlot >= VECTOR_FROM);
-      if (forced.has(i) && vectorDrawn.get(i) === vectorLabels(i) && vector) {
-        reached.add("forcedComposite");
+      if (composite.layers.length === 0) {
+        reached.add(pick ? "pickDrewNothing" : "nothingToComposite");
       }
-      forced.delete(i);
-      vectorDrawn.set(i, vectorLabels(i));
+      if (!pick && released.delete(i)) reached.add("releasedRedrawn");
+      const vector = composite.layers.some((l) => l.absSlot >= VECTOR_FROM);
+      if (!pick) {
+        if (forced.has(i) && vectorDrawn.get(i) === vectorLabels(i) && vector) {
+          reached.add("forcedComposite");
+        }
+        forced.delete(i);
+        vectorDrawn.set(i, vectorLabels(i));
+      }
       for (const { absSlot, texture } of composite.layers) {
         if (absSlot >= VECTOR_FROM) reached.add("vectorComposited");
         if (absSlot === COLOR_SLOT) reached.add("colorComposited");
@@ -908,6 +1121,11 @@ function explore(actions: Action[], reached: Set<Reached>): string[] {
     if (pick) {
       for (const tile of view.tiles) tile.onAfterPicking();
       view.rec.state.pick = false;
+      displayState(view).forEach((state, i) => {
+        if (state.some((value, k) => value !== display?.[i][k])) {
+          violations.push(`pickKeepsDisplay: tile ${view.tiles[i].handle}`);
+        }
+      });
     } else {
       for (let i = 0; i < TILES; i++) {
         if (!drawn.includes(i)) released.add(i);
@@ -1025,6 +1243,7 @@ describe("Shared drape bake targets under random sequences", () => {
       "colorComposited",
       "heatmapComposited",
       "pickComposited",
+      "pickDrewNothing",
       "forcedComposite",
       "sharedTargetOverwritten",
       "rasterBakeKept",

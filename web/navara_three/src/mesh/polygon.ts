@@ -569,12 +569,10 @@ export class PolygonMesh
 
   onBeforePicking(): void {
     this.getEnhancer().update({ base: { pickable: true } });
-    this.needsUpdate();
   }
 
   onAfterPicking(): void {
     this.getEnhancer().update({ base: { pickable: false } });
-    this.needsUpdate();
   }
 
   _updateBatchAttribute(

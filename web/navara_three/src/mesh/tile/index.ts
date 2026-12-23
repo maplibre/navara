@@ -111,7 +111,7 @@ export class TileMesh
   // raster one is chosen at construction from the globe tiling scheme —
   // direct 1:1 material slots on WebMercator terrain, baked per-layer render
   // targets (with Mercator latitude reprojection) on Geographic terrain.
-  // Concrete type: the composite's bake and pick baking (setPickBake) are
+  // Concrete type: the composite's bake and the pick bake are
   // vector-drape-specific.
   private readonly vectorDrape: VectorDrapeResolver;
   private readonly rasterDrape: RasterDrapeResolver;
@@ -297,6 +297,10 @@ export class TileMesh
     camera: Camera,
   ) => {
     if (!this.visible) return;
+    if (this.material.userData.uPickable.value > 0) {
+      this.compositePick();
+      return;
+    }
     this.drawnInFrame = true;
     this.renderCamera = camera;
 
@@ -342,6 +346,19 @@ export class TileMesh
       this.computeFeatures().hasHillshade,
     );
     if (baked) this.reportDrapeGpuBytesIfChanged();
+  }
+
+  /** Bake the tile's vector layers as pick ids into the pick atlas. Nothing
+   * else drapes something to pick, and a feature under a raster is picked. */
+  private compositePick() {
+    this.compositor.compositePick(
+      this.handle,
+      planSlots(
+        this.vectorDrape.bakePick(),
+        this.texturizedSceneIndexFrom,
+        this.maxTextures,
+      ),
+    );
   }
 
   /** How large the tile is from the camera it is drawn with: its bounding
@@ -1402,16 +1419,11 @@ export class TileMesh
 
   onBeforePicking(): void {
     this.material.userData.uPickable.value = 1;
-
-    // Re-bake the vector scenes with pick-id colors (hard-edged, no MSAA).
-    this.vectorDrape.setPickBake(true);
-    this.compositor.markDirty(this.handle, "vector-revision");
   }
 
   onAfterPicking(): void {
     this.material.userData.uPickable.value = 0;
-    this.vectorDrape.setPickBake(false);
-    this.compositor.markDirty(this.handle, "vector-revision");
+    this.compositor.endPick(this.handle);
   }
 
   getRenderable(): Object3D {

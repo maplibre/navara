@@ -79,6 +79,10 @@ export type AtlasFactory = (
  * first composite pass, which runs before the tile's first draw, and while
  * the tile has nothing to composite: three binds an all-zero texture to a
  * null sampler, which reads as a cleared atlas.
+ *
+ * In a pick render `color` and `attr` are those of the pick atlas (see
+ * `CacheEntry.pickAtlas`). The other fields stay the display's: the shader
+ * samples them in a pick draw too, but its pick output does not use them.
  */
 export type CompositeOutputs = {
   readonly color: Texture | null;
@@ -112,6 +116,11 @@ export type CacheEntry = {
    * its first render, which follows right after the atlas is picked, so a
    * non-null atlas holds GPU memory. */
   atlas: CompositeAtlas | null;
+  /** The atlas the pick render draws the tile with instead of `atlas`: null
+   * where no vector layer drapes the tile, undefined outside a pick render.
+   * It is the one the compositor shares between tiles, so the entry does not
+   * own it. */
+  pickAtlas: CompositeAtlas | null | undefined;
   /** Written with the atlas and released with it. */
   readonly settings: LayerSettingsTable;
   readonly outputs: CompositeOutputs;

@@ -852,7 +852,6 @@ export class PolylineMesh
     } else {
       enhancer.update({ base: { pickable: true } });
     }
-    this.needsUpdate();
 
     const mutates = enhancer.mutates();
     if (pickingCoord) {
@@ -872,7 +871,6 @@ export class PolylineMesh
     } else {
       enhancer.update({ base: { pickable: false } });
     }
-    this.needsUpdate();
     enhancer.mutates().setPickingCoord(PICKING_COORD_SENTINEL);
   }
 

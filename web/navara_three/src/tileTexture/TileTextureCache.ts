@@ -237,19 +237,23 @@ const INITIAL_DIRTY_REASONS: readonly DirtyReason[] = [
 ];
 
 /** A fresh entry with no atlas, dirty in every category. Its outputs read the
- * entry's current atlas, so they follow every `prepareAtlasForBake` swap. */
+ * entry's current atlas, so they follow every `prepareAtlasForBake` swap and
+ * the pick atlas during a pick render. */
 function createEntry(handle: TileHandle): CacheEntry {
   const settings = new LayerSettingsTable();
+  const drawn = () =>
+    entry.pickAtlas === undefined ? entry.atlas : entry.pickAtlas;
   const entry: CacheEntry = {
     handle,
     atlas: null,
+    pickAtlas: undefined,
     settings,
     outputs: {
       get color() {
-        return entry.atlas?.color ?? null;
+        return drawn()?.color ?? null;
       },
       get attr() {
-        return entry.atlas?.attr ?? null;
+        return drawn()?.attr ?? null;
       },
       get normal() {
         return entry.atlas?.normal ?? null;

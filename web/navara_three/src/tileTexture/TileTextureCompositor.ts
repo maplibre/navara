@@ -211,6 +211,9 @@ export type RasterBakeSlot = {
  *   + hillshade) into the atlas (color + attr + normal). The TileMesh main
  *   shader then samples each atlas attachment once instead of looping over N
  *   slots per fragment.
+ * - Composites a tile's vector layers, drawn as pick ids, into one atlas
+ *   every tile shares, right before a pick render draws that tile (see
+ *   `compositePick`).
  * - Tracks dirty handles so the composite pass only runs when something
  *   actually changes (tile add, layer update, hillshade backfill, vector
  *   revision bump, …).
@@ -218,6 +221,7 @@ export type RasterBakeSlot = {
 export class TileTextureCompositor {
   readonly renderer: WebGLRenderer;
   readonly cache: TileTextureCache;
+  private readonly atlasFactory: AtlasFactory;
   /** Atlas and bake target side length in texels (device-dependent); a
    * draped line's width in texels follows it (see `drapeLineScale.ts`). */
   readonly size: number;
@@ -250,6 +254,8 @@ export class TileTextureCompositor {
   // slots one tile has drawn. They only grow; a target is created (and
   // GL-allocated) by the first bake that draws into it.
   private readonly vectorBakeTargets: WebGLRenderTarget[] = [];
+  // The atlas every tile's pick composite renders into, created by the first.
+  private pickAtlas: CompositeAtlas | null = null;
 
   // Raster-bake machinery (lazily used): a textured quad drawn once per source
   // through the same windowing camera as the vector bake. `toneMapped: false` +
@@ -327,9 +333,10 @@ export class TileTextureCompositor {
     this.texturizedScenes = opts.texturizedSceneByTileCoordinates;
     this.mercatorY = opts.mercatorY;
     this.size = opts.size ?? 512;
+    this.atlasFactory = opts.atlasFactory ?? defaultAtlasFactory(opts.renderer);
     this.cache = new TileTextureCache({
       size: this.size,
-      atlasFactory: opts.atlasFactory ?? defaultAtlasFactory(opts.renderer),
+      atlasFactory: this.atlasFactory,
     });
 
     // Single shared fullscreen quad — material is swapped per render.
@@ -594,16 +601,17 @@ export class TileTextureCompositor {
     return this.msaaBakeTarget;
   }
 
-  /** GPU bytes of the bake targets every tile shares, for the
-   * fixed-footprint report: the vector bake targets and the MSAA bake target
-   * (multisample color and depth-stencil renderbuffers, resolve texture and
-   * the depth-stencil renderbuffer three attaches beside it). Each counts
-   * from the first bake that draws into it, which reports the change through
-   * {@link onFixedGpuBytesChanged}. */
+  /** GPU bytes of the targets every tile shares, for the fixed-footprint
+   * report: the vector bake targets, the MSAA bake target (multisample color
+   * and depth-stencil renderbuffers, resolve texture and the depth-stencil
+   * renderbuffer three attaches beside it) and the pick atlas (color and
+   * attr). Each counts from the first bake that draws into it, which reports
+   * the change through {@link onFixedGpuBytesChanged}. */
   fixedGpuBytes(): number {
     const targets = this.vectorBakeTargets.length;
     const msaa = this.msaaBakeTarget ? 2 * DRAPE_BAKE_SAMPLES + 2 : 0;
-    return this.size * this.size * 4 * (targets + msaa);
+    const pick = this.pickAtlas ? 2 : 0;
+    return this.size * this.size * 4 * (targets + msaa + pick);
   }
 
   /** The `index`-th shared vector bake target, created when first asked for;
@@ -916,6 +924,71 @@ export class TileTextureCompositor {
     const atlas = this.cache.prepareAtlasForBake(handle, withNormal);
     if (!atlas) return false;
 
+    const settings = this.renderComposite(
+      atlas,
+      plan,
+      globals,
+      features,
+      withNormal,
+    );
+    this.cache.getEntry(handle)?.settings.write(settings);
+
+    atlas.color.needsUpdate = true;
+    atlas.attr.needsUpdate = true;
+    if (atlas.normal) atlas.normal.needsUpdate = true;
+
+    this.cache.consumeDirty(handle);
+    return true;
+  }
+
+  /**
+   * Composite the vector layers of `plan`, baked as pick ids, for the pick
+   * render's draw of the tile, whose outputs read the result until
+   * {@link endPick}. The atlas is shared, so this runs right before every
+   * draw of the tile in a pick render, also when one draws it twice. It
+   * reads the layers by single texels, as filtering would mix two ids. The
+   * tile's own atlas, settings and dirty reasons stay as they are, so the
+   * next frame draws the tile without another composite.
+   */
+  compositePick(handle: TileHandle, plan: SlotPlan): void {
+    const entry = this.cache.getEntry(handle);
+    if (!entry) return;
+    if (plan.vectorCount === 0) {
+      entry.pickAtlas = null;
+      return;
+    }
+    if (!this.pickAtlas) {
+      this.pickAtlas = this.atlasFactory(this.size, false);
+      this.onFixedGpuBytesChanged?.();
+    }
+    entry.pickAtlas = this.pickAtlas;
+    this.renderComposite(
+      this.pickAtlas,
+      plan,
+      { watermask: null, colorMapTexture: null },
+      { hasHillshade: false, hasElevationHeatmap: false, hasWatermask: false },
+      false,
+      true,
+    );
+  }
+
+  /** The pick render is over: the tile draws with its own atlas again. */
+  endPick(handle: TileHandle): void {
+    const entry = this.cache.getEntry(handle);
+    if (entry) entry.pickAtlas = undefined;
+  }
+
+  /** Render the plan's layers over the whole atlas, reading them by single
+   * texels with `nearestTexel`. Returns the settings its `attr` names the
+   * rows of. */
+  private renderComposite(
+    atlas: CompositeAtlas,
+    plan: SlotPlan,
+    globals: CompositeGlobals,
+    features: CompositeFeatures,
+    withNormal: boolean,
+    nearestTexel = false,
+  ): LayerSettings[] {
     const prevTarget = this.renderer.getRenderTarget();
     const prevClear = this.renderer.getClearColor(PREV_CLEAR_COLOR);
     const prevClearAlpha = this.renderer.getClearAlpha();
@@ -923,7 +996,7 @@ export class TileTextureCompositor {
     const mat = this.getOrCreateMaterial(plan, features, withNormal);
 
     const settings = this.bindUniforms(mat, plan, globals);
-    this.cache.getEntry(handle)?.settings.write(settings);
+    mat.core.setNearestTexel(nearestTexel);
     this.quadMesh.material = mat.material;
 
     this.renderer.setRenderTarget(atlas.target);
@@ -933,13 +1006,7 @@ export class TileTextureCompositor {
 
     this.renderer.setRenderTarget(prevTarget);
     this.renderer.setClearColor(prevClear, prevClearAlpha);
-
-    atlas.color.needsUpdate = true;
-    atlas.attr.needsUpdate = true;
-    if (atlas.normal) atlas.normal.needsUpdate = true;
-
-    this.cache.consumeDirty(handle);
-    return true;
+    return settings;
   }
 
   private getOrCreateMaterial(
@@ -1044,6 +1111,8 @@ export class TileTextureCompositor {
     this.msaaBakeTarget = null;
     for (const target of this.vectorBakeTargets) target.dispose();
     this.vectorBakeTargets.length = 0;
+    this.pickAtlas?.dispose();
+    this.pickAtlas = null;
     this.demNoDataTexture?.dispose();
     this.demNoDataTexture = null;
   }

@@ -394,8 +394,8 @@ export class PickHelper {
       activated.push(obj);
 
       // Draped vector-tile meshes live inside a TileScene and are picked
-      // through their owning TileMesh's composite atlas — the per-layer RT
-      // is re-rendered with pick mode active (the onBeforePicking above
+      // through the pick atlas their owning TileMesh composites — the
+      // per-layer RT is re-rendered with pick mode active (the onBeforePicking above
       // flipped the mesh's own enhancer into pick mode) and the atlas then
       // carries the pick IDs into the main pick render. Reparenting them
       // here would (a) empty the TileScene so the per-layer RT renders
