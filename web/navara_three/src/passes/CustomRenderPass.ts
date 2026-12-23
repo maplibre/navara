@@ -307,9 +307,9 @@ export class CustomRenderPass extends RenderPass {
   // retention pool holds thousands) are left out: a tile leaves the group
   // during the update, so the render that follows stamps it before its draw.
   //
-  // A mesh can also leave the G-buffer scenes (its last selective effect
-  // removed, see MeshDescWithSelectiveEffect.getPassKey); its material must
-  // then stop declaring outputs the forward target has no attachments for.
+  // A mesh can also leave the G-buffer scenes (when what its descriptor's
+  // getPassKey() returns changes); its material must then stop declaring
+  // outputs the forward target has no attachments for.
   // G-buffer scenes are traversed first so a material shared by both sets
   // keeps its outputs: the G-buffer needs them, the forward pass discards
   // them.
@@ -454,11 +454,6 @@ export class CustomRenderPass extends RenderPass {
     // Set actual renderTarget again because it's changed in copy passes
     renderer.setRenderTarget(renderTarget);
 
-    if (clearDepth) {
-      // Clear depth if hideUnderground is false.
-      renderer.clearDepth();
-    }
-
     const shouldBlend =
       !clearDepth &&
       this.allowTransparent &&
@@ -469,6 +464,14 @@ export class CustomRenderPass extends RenderPass {
       // Clear just color for blending.
       // Also avoid to reset depth before draping by stencil buffer.
       renderer.clearColor();
+    }
+
+    // Needs the globe's depth, so that it only fills the pixels around it.
+    this.renderBackground(renderer);
+
+    if (clearDepth) {
+      // Clear depth if hideUnderground is false.
+      renderer.clearDepth();
     }
 
     if (shouldDrapeByStencilTest) {
@@ -511,6 +514,22 @@ export class CustomRenderPass extends RenderPass {
     this.allDepthCopyPass.setDepthTexture(finalTarget?.depthTexture ?? null);
     this.allDepthCopyPass.copyDepth(clearDepth);
     this.allDepthCopyPass.render(renderer, null, null);
+  }
+
+  // Its shaders write the color alone, while WebGL rejects a draw that leaves
+  // an enabled attachment without an output. The other attachments are
+  // disabled through GL: three's cache of the draw buffers stays as it is, so
+  // they have to be enabled again here.
+  private renderBackground(renderer: WebGLRenderer): void {
+    if (this._scenes.background.children.length === 0) return;
+
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const attachments = this.gbufferRenderTarget.textures.map(
+      (_, i) => gl.COLOR_ATTACHMENT0 + i,
+    );
+    gl.drawBuffers(attachments.map((a, i) => (i === 0 ? a : gl.NONE)));
+    this._renderWithLight(renderer, this._scenes.background);
+    gl.drawBuffers(attachments);
   }
 
   // `shadowMap.render` needs the render state only `renderer.render` sets up,

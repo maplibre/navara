@@ -57,14 +57,15 @@ Descriptor の種類に応じて、対応する基底クラスを継承して実
 
 #### ctx プロパティ
 
-| プロパティ               | 説明                                        |
-| ------------------------ | ------------------------------------------- |
-| `ctx.scenes.opaque`      | 不透明オブジェクト用シーン                  |
-| `ctx.scenes.transparent` | 半透明オブジェクト用シーン                  |
-| `ctx.scenes.mrt`         | Selective Effect（Bloom / Outline）用シーン |
-| `ctx.scenes.skyEnvMap`   | 環境マップ用シーン                          |
-| `ctx.scenes.light`       | ライト用シーン                              |
-| `ctx.scenes.draped`      | 地形ドレープメッシュ用シーン                |
+| プロパティ               | 説明                                       |
+| ------------------------ | ------------------------------------------ |
+| `ctx.scenes.opaque`      | 不透明オブジェクト用シーン                 |
+| `ctx.scenes.transparent` | 半透明オブジェクト用シーン                 |
+| `ctx.scenes.mrt`         | G-buffer に描画するメッシュ用シーン        |
+| `ctx.scenes.background`  | 空など、すべての後ろに描画するもの用シーン |
+| `ctx.scenes.skyEnvMap`   | 環境マップ用シーン                         |
+| `ctx.scenes.light`       | ライト用シーン                             |
+| `ctx.scenes.draped`      | 地形ドレープメッシュ用シーン               |
 
 #### パス管理
 
@@ -263,8 +264,6 @@ view.addMesh<GlowSphereDesc>({
 
 必要なバッファが自身の設定に依存するエフェクトは、代わりに `getRequiredBuffers()` をオーバーライドします。オーバーライドは static を完全に置き換えるので、どちらか一方だけを宣言してください。`onCreate()` より前に読まれるためコンストラクタの config から結果を導き、`update()` で結果が変わるときは `ctx` に `gbufferRequirementsChanged` を emit します。view はバッファを再導出します。新しいアタッチメントがデバイスの `MAX_DRAW_BUFFERS` を超える場合、view はエラーをログに出し、以前のバッファ構成を保ちます。`addEffect()` と `addMesh()` の時点で超える場合は、そのディスクリプタのバッファがすでに確保されていない限り throw します。
 
-Selective Effect に対応するメッシュは、Selective Effect かオプションのバッファが有効な間だけ G-buffer パスで描画されます。G-buffer の出力に合成され、バッファを一つも必要としない場合があるエフェクトは、`static requiresMrtPass = true` を設定してメッシュをそこに留め、パスの半透明コンテンツと正しく前後関係を保ちます（大気透視がこれを行います）。
-
 ```typescript
 import { type GBufferName } from "@navaramap/three";
 
@@ -340,13 +339,18 @@ type MyMeshUpdate = MeshUpdate & MyMeshDescription;
 
 `getPassKey()` をオーバーライドして、メッシュの描画先シーンを変更できます。
 
-| PassKey         | 説明                                   |
-| --------------- | -------------------------------------- |
-| `"opaque"`      | 不透明レンダリング（デフォルト）       |
-| `"transparent"` | 半透明レンダリング                     |
-| `"mrt"`         | Selective Effect 用（Bloom / Outline） |
-| `"skyEnvMap"`   | 環境マップ用                           |
-| `"draped"`      | 地形ドレープレンダリング用             |
+| PassKey         | 説明                                                     |
+| --------------- | -------------------------------------------------------- |
+| `"opaque"`      | 不透明レンダリング（デフォルト）                         |
+| `"transparent"` | 半透明レンダリング                                       |
+| `"mrt"`         | レイヤーの地物や組み込みメッシュと一緒に G-buffer へ描画 |
+| `"background"`  | 空など、地球と他のすべてのシーンの後ろに描画             |
+| `"skyEnvMap"`   | 環境マップ用                                             |
+| `"draped"`      | 地形ドレープレンダリング用                               |
+
+`"opaque"` パスのメッシュは、`"mrt"` パスのすべてのものより後に描画されます。そのため、手前に半透明のものがあってもそれを上書きし、押し出したポリゴンのように深度を書き込む半透明のものの後ろにあるときは見えなくなります。メッシュが半透明の地物、モデル、組み込みメッシュと重なる場合は `"mrt"` を返してください。Three.js の組み込みマテリアルはそのままで動作し、カスタムの `ShaderMaterial` には [`setupMaterialForMRT()`](#g-buffermrtへの出力) が必要です。
+
+`"background"` のメッシュは地球がないところにだけ描画され、その手前の半透明のものと正しくブレンドされます。マテリアルは色だけを書き込むので、`depthWrite: false` を設定し、`setupMaterialForMRT()` は呼ばないでください。
 
 `"draped"` パスでは、`DrapedMesh` のボリュームが地面と交わる部分が地形に貼り付けて描画されます。`MeshLambertMaterial` のようなライティングありの組み込みマテリアルは、各ピクセルの下の地形の法線と位置で陰影が付きます。カスタムの `ShaderMaterial` は自身のボリュームの上で陰影が付きます。`DrapedMesh` はドレープ中は影を落としません。
 
@@ -782,7 +786,7 @@ export const MY_BOXES_SHADER_CASES = defineMeshShaderCases<MyBoxesConfig>({
     {
       name: "default",
       config: { boxes: { children: [{}] } },
-      passKeys: ["opaque"],
+      passKeys: ["mrt"],
     },
   ],
 });

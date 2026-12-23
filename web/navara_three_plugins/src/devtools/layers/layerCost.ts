@@ -111,7 +111,8 @@ function materialTextures(material: Material, out: Set<Texture>): void {
 
 /**
  * Sums the resident cost of every object under the tagged roots of the
- * main scenes (`mrt`, `opaque`, `transparent`), grouped by `userData.layerId`.
+ * `background`, `mrt`, `opaque` and `transparent` scenes, grouped by
+ * `userData.layerId`.
  * Terrain tiles (the `globe` scene) and untagged roots fall into their own
  * buckets. Geometries and textures shared between objects count once per
  * group. Draped layers bake into tile textures and own no objects here.
@@ -175,7 +176,12 @@ export function collectLayerCosts(ctx: ViewContext): Map<string, LayerCost> {
   };
 
   const { scenes } = ctx;
-  for (const scene of [scenes.mrt, scenes.opaque, scenes.transparent]) {
+  for (const scene of [
+    scenes.background,
+    scenes.mrt,
+    scenes.opaque,
+    scenes.transparent,
+  ]) {
     for (const root of scene.children) {
       const layerId = root.userData.layerId as string | undefined;
       account(layerId ?? UNTAGGED_BUCKET, root, root.visible);

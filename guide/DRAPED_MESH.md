@@ -44,11 +44,12 @@ DrapedMesh rendering fits into CustomRenderPass between the globe (terrain) pass
 ```
 1. Shadow map
 2. Globe / terrain  →  writes depth buffer
-3. Draped meshes    →  reads depth buffer, uses stencil test
-4. MRT (selective effects)
-5. Opaque scene
-6. Transparent scene
-7. Post-processing
+3. Background       →  reads depth buffer, writes color only
+4. Draped meshes    →  reads depth buffer, uses stencil test
+5. MRT
+6. Opaque scene
+7. Transparent scene
+8. Post-processing
 ```
 
 The `draped` scene in the `Scenes` type holds all draped meshes. CustomRenderPass processes each DrapedMesh individually using a temporary scene to prevent stencil interference between meshes.
@@ -58,7 +59,8 @@ The `draped` scene in the `Scenes` type holds all draped meshes. CustomRenderPas
 Layers control which render pass they belong to by overriding `getPassKey()`. Returning `"draped"` places the mesh into the draped scene:
 
 ```typescript
-type PassKey = "opaque" | "transparent" | "mrt" | "skyEnvMap" | "draped";
+type PassKey =
+  "background" | "opaque" | "transparent" | "mrt" | "skyEnvMap" | "draped";
 ```
 
 When `getPassKey()` returns `"draped"`, the layer's mesh is added to the draped scene and processed through the stencil-buffer algorithm described above.

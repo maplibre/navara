@@ -18,6 +18,10 @@ export type Scenes = {
   mrt: Scene;
   // Render only globe.
   globe: Scene;
+  // Render the sky and stars around the globe, to the color buffer alone. It
+  // draws where the globe does not, and before `mrt`, whose blended meshes blend
+  // with it.
+  background: Scene;
   // Render only draped mesh on the globe
   draped: Scene;
   // Render this scene at last. This scene should not be handled in MRT.

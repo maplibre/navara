@@ -29,6 +29,7 @@ const PASS_KEYS = [
   "globe",
   "mrt",
   "draped",
+  "background",
   "opaque",
   "transparent",
   "skyEnvMap",
@@ -49,6 +50,7 @@ function createPass(buffers: GBufferOptions, lit: boolean) {
     draped: new Scene(),
     opaque: new Scene(),
     transparent: new Scene(),
+    background: new Scene(),
     skyEnvMap: new Scene(),
   };
   const pass = new CustomRenderPass(

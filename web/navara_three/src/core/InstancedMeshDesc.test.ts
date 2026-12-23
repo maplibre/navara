@@ -84,6 +84,7 @@ function setup(
       opaque: new Scene(),
       transparent: new Scene(),
       mrt: new Scene(),
+      background: new Scene(),
       skyEnvMap: new Scene(),
       draped: new Scene(),
     },
@@ -93,7 +94,6 @@ function setup(
     applyShadowMaterial: vi.fn(),
     registerPickableMesh: vi.fn(),
     selectiveEffectRegistry: { slotCount: 0, computeMask: () => 0 },
-    _mrtPassRequired: false,
     registerPickResolver: vi.fn(
       (key: string, r: (b: number) => PickedFeature | undefined) =>
         resolvers.set(key, r),
@@ -201,7 +201,6 @@ describe("InstancedMeshDesc with its own composeInstanceMatrix", () => {
       on: vi.fn(),
       off: vi.fn(),
       selectiveEffectRegistry: { slotCount: 0, computeMask: () => 0 },
-      _mrtPassRequired: false,
     } as unknown as ViewContext;
     const view = { buffers: {} } as unknown as ThreeView;
     const desc = new LiftedDesc(view, ctx, { children: [{}] });

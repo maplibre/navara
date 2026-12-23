@@ -103,7 +103,7 @@ export type MeshUpdate = Pick<
 
 export type PassKey = keyof Pick<
   Scenes,
-  "opaque" | "transparent" | "mrt" | "skyEnvMap" | "draped"
+  "background" | "opaque" | "transparent" | "mrt" | "skyEnvMap" | "draped"
 >;
 
 export type MeshBaseInstance<Instance extends object = object> =
@@ -271,7 +271,11 @@ export function mergeGeodetic(
  * Override {@link getPassKey} to control which render scene the mesh is added to:
  * - `"opaque"` (default) - Standard opaque rendering with depth testing.
  * - `"transparent"` - Transparent rendering pass.
- * - `"mrt"` - Multiple Render Target scene, used for selective effects (bloom, outline).
+ * - `"mrt"` - The G-buffer scene, which holds the layers' features and the built-in meshes.
+ *   Return it for a mesh that overlaps their see-through content, or that a selective effect
+ *   (bloom, outline) applies to, and call `setupMaterialForMRT` on a custom `ShaderMaterial`.
+ * - `"background"` - Drawn behind the globe and every other scene, such as a sky.
+ *   Its material must not write depth.
  * - `"skyEnvMap"` - Sky environment map scene.
  * - `"draped"` - This is only for `DrapedMesh`. The mesh is clamped to the terrain.
  *
@@ -432,7 +436,8 @@ export abstract class MeshDesc<
    * Determines which render scene the mesh is added to.
    * Override this to change the rendering pass for your mesh.
    *
-   * @returns The pass key: `"opaque"` (default), `"transparent"`, `"mrt"`, or `"skyEnvMap"`.
+   * @returns The pass key: `"opaque"` (default), `"transparent"`, `"mrt"`,
+   * `"background"`, `"draped"`, or `"skyEnvMap"`.
    */
   protected getPassKey(): PassKey {
     return "opaque";

@@ -2,7 +2,7 @@ import { BoxGeometry, Mesh, MeshBasicMaterial, Scene } from "three";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type ThreeView from "../index";
-import { resolveGBufferOptions, type GBufferName } from "../material";
+import { resolveGBufferOptions } from "../material";
 import { initTestEngine } from "../test-utils/engine";
 
 import type { MeshConfig, MeshUpdate } from "./MeshDesc";
@@ -22,11 +22,12 @@ class TestMeshDesc extends MeshDescWithSelectiveEffect<
   }
 }
 
-const create = (mrtPassRequired: boolean, buffers: GBufferName[] = []) => {
+const create = () => {
   const scenes = {
     opaque: new Scene(),
     transparent: new Scene(),
     mrt: new Scene(),
+    background: new Scene(),
     skyEnvMap: new Scene(),
     draped: new Scene(),
   };
@@ -38,44 +39,22 @@ const create = (mrtPassRequired: boolean, buffers: GBufferName[] = []) => {
     applyShadowMaterial: vi.fn(),
     registerPickableMesh: vi.fn(),
     selectiveEffectRegistry: { slotCount: 0, computeMask: () => 0 },
-    _mrtPassRequired: mrtPassRequired,
   } as unknown as ViewContext;
   const view = {
-    buffers: resolveGBufferOptions(
-      Object.fromEntries(buffers.map((name) => [name, true])),
-    ),
+    buffers: resolveGBufferOptions(),
     sampleTerrainHeight: vi.fn(() => undefined),
     observeTerrainHeightAt: vi.fn(() => () => {}),
   } as unknown as ThreeView;
   const desc = new TestMeshDesc(view, ctx, {});
   desc.onCreate();
-  return { desc, scenes, ctx };
+  return { desc, scenes };
 };
 
+// test-floor: the pass does not depend on the G-buffers or the effects, so the
+// case with neither covers the ones that turned them on.
 describe("MeshDescWithSelectiveEffect pass", () => {
-  it("renders outside the MRT pass when nothing needs it", () => {
-    const { desc, scenes } = create(false);
-    expect(desc.raw?.parent).toBe(scenes.opaque);
-  });
-
-  it("renders in the MRT pass while an optional buffer is allocated", () => {
-    const { desc, scenes } = create(false, ["normal"]);
-    expect(desc.raw?.parent).toBe(scenes.mrt);
-  });
-
-  it("renders in the MRT pass while an effect requires it", () => {
-    const { desc, scenes } = create(true);
-    expect(desc.raw?.parent).toBe(scenes.mrt);
-  });
-
-  it("moves into the MRT pass when an effect requiring it is added later", () => {
-    const { desc, scenes, ctx } = create(false);
-    ctx._mrtPassRequired = true;
-    const [, onGBufferChanged] =
-      vi
-        .mocked(ctx.on)
-        .mock.calls.find(([event]) => event === "gbufferChanged") ?? [];
-    (onGBufferChanged as () => void)();
+  it("renders in the MRT pass though no effect or G-buffer needs it", () => {
+    const { desc, scenes } = create();
     expect(desc.raw?.parent).toBe(scenes.mrt);
   });
 });
