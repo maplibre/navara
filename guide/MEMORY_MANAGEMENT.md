@@ -349,8 +349,8 @@ threshold with distance every frame:
 applies it in `TerrainTile::calc_sse` (`navara_tile_component`), 3D Tiles in
 its traversal; despite the name it never affects visual fog rendering. Where
 the pressure degrade is a *feedback* controller reacting to measured usage,
-LOD fog is a *feed-forward* device preset: low-memory devices ship a stronger
-curve so the working set stays small before pressure ever builds.
+LOD fog is a *feed-forward* device preset: mobile and low-memory devices ship
+a stronger curve so the working set stays small before pressure ever builds.
 
 ### Dynamic SSE: the tilt-aware companion
 
@@ -405,16 +405,16 @@ single view of the device's memory:
 | Tile-cache budget (`setCacheBytes`) | ¼ of device memory, capped at 2 GB | 512 MB | 256 MB |
 | Tile-worker pool size (`workerPoolSize` option overrides, floored and clamped to [1, `hardwareConcurrency`] with a warning) | `hardwareConcurrency` | `hardwareConcurrency`, at most 2 | `hardwareConcurrency`, at most 2 |
 | Per-worker WASM heap cap (engine + Draco decoder heaps; pool recycles above it) | ¼ of device memory ÷ pool size, clamped to [64, 256] MB | 64 MB (pinned) | 64 MB (pinned) |
-| Font-worker budget | 64 MB | 32 MB | 16 MB |
+| Font-worker budget | 128 MB | 64 MB | 32 MB |
 | In-flight fetch cap per pipeline (`setMaxPendingRequests`) | 50 | 16 | 8 |
 | SSE multiplier range (`setSseMultiplierRange`) | 1.0 – 16.0 | 4.0 – 32.0 | 8.0 – 64.0 |
-| LOD fog (`setLodFog`) | density 2.0e-4, factor 2.0 | 1.0e-2, 6.0 | 1.0e-1, 12.0 |
+| LOD fog (`setLodFog`) | density 2.0e-4, factor 2.0 | 1.0e-2, 3.0 | 1.0e-1, 12.0 |
 | Dynamic SSE (`setDynamicSse`) | density 2.0e-4, factor 24.0, falloff 0.25, band 0–8000 m (device-independent, CesiumJS defaults) | ← same | ← same |
 
 (The unknown-`deviceMemory` mobile case takes the *conservative* column for
-pending requests, SSE range, and fog, but the 512 MB cache tier — modern
-iPhones have 4–8 GB, and starving exactly the devices the budget matters most
-for would defeat it.)
+pending requests and SSE range, but the 512 MB cache tier and the ≥ 4 GB LOD
+fog — modern iPhones have 4–8 GB, and starving exactly the devices the budget
+matters most for would defeat it.)
 
 Independent of the memory tiers, the device pixel ratio is capped at **2** on
 every mobile device (**1** with `mobileOptimization`; an explicit `pixelRatio`

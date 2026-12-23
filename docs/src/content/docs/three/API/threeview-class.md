@@ -431,7 +431,7 @@ type LodFogSettings = {
 };
 ```
 
-**Default:** Device-memory-dependent. Desktop: `{ density: 2.0e-4, sseFactor: 2.0 }`. Low-memory devices ship a stronger curve so the tile working set stays small. See `getDefaultLodFog()`.
+**Default:** Device-memory-dependent. Desktop: `{ density: 2.0e-4, sseFactor: 2.0 }`. Mobile: `{ density: 1.0e-2, sseFactor: 3.0 }`, also when the browser does not report its memory (iOS Safari). Devices reporting less than 4 GB get a stronger curve so the tile working set stays small. See `getDefaultLodFog()`.
 
 **Example:**
 
