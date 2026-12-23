@@ -5,7 +5,7 @@
  * cached, and by the delete every texture created was disposed exactly once.
  */
 import { Color } from "@navaramap/three";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { Texture, type DataTexture } from "three";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -129,29 +129,26 @@ const commands = [
 describe("TimeSeriesFloodMeshDesc's textures", () => {
   it("are never disposed while shown, stay at most three cached, and are all disposed once by the delete", async () => {
     await fc.assert(
-      fc.asyncProperty(
-        fc.commands(commands, { maxCommands: 30 }),
-        async (cmds) => {
-          now = 0;
-          vi.spyOn(performance, "now").mockImplementation(() => now);
-          const disposed = new Map<Texture, number>();
-          const dispose = vi
-            .spyOn(Texture.prototype, "dispose")
-            .mockImplementation(function (this: Texture) {
-              disposed.set(this, (disposed.get(this) ?? 0) + 1);
-            });
-          const { addMesh } = createFakeView();
-          const { desc } = addMesh({ series });
-          const model: Model = { disposed, seen: new Set() };
-          await fc.asyncModelRun(() => ({ model, real: { desc } }), cmds);
-          // Deleted, also in the middle of a cross-fade.
-          desc.onDestroy();
-          for (const texture of model.seen) {
-            expect(disposed.get(texture), "each texture disposed once").toBe(1);
-          }
-          dispose.mockRestore();
-        },
-      ),
+      fc.property(fc.commands(commands, { maxCommands: 30 }), async (cmds) => {
+        now = 0;
+        vi.spyOn(performance, "now").mockImplementation(() => now);
+        const disposed = new Map<Texture, number>();
+        const dispose = vi
+          .spyOn(Texture.prototype, "dispose")
+          .mockImplementation(function (this: Texture) {
+            disposed.set(this, (disposed.get(this) ?? 0) + 1);
+          });
+        const { addMesh } = createFakeView();
+        const { desc } = addMesh({ series });
+        const model: Model = { disposed, seen: new Set() };
+        await fc.asyncModelRun(() => ({ model, real: { desc } }), cmds);
+        // Deleted, also in the middle of a cross-fade.
+        desc.onDestroy();
+        for (const texture of model.seen) {
+          expect(disposed.get(texture), "each texture disposed once").toBe(1);
+        }
+        dispose.mockRestore();
+      }),
       { seed: 7, numRuns: 200 },
     );
   });

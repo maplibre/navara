@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { keyframes } from "./keyframes";
@@ -35,7 +35,7 @@ describe("keyframes", () => {
    * The first, last and widest frames are kept, and no kept frame could have
    * been dropped by reaching one frame further from the one before it.
    */
-  it("keeps the frames the others do not draw within the tolerance", () => {
+  it("keeps the frames the others do not draw within the tolerance", async () => {
     const series = fc
       .record({
         frames: fc.integer({ min: 2, max: 12 }),
@@ -72,7 +72,7 @@ describe("keyframes", () => {
       levels: number[];
       distances: number[];
     }>;
-    fc.assert(
+    await fc.assert(
       fc.property(series, (s) => {
         const times: number[] = [];
         s.gaps.reduce((t, gap) => (times.push(t + gap), t + gap), 0);

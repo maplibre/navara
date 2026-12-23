@@ -18,7 +18,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 const LAYERS = [1, 2];
 const TILES = [1, 2, 3, 4];
@@ -150,15 +150,22 @@ const fromChoices = (design, choices) => {
  * `RUNS` cases of up to 30 actions: fast-check's result, the actions of its
  * shrunk counterexample, and the cases per probe.
  */
-function explore(design) {
+async function explore(design) {
   const counts = Object.fromEntries(Object.keys(PROBES).map((p) => [p, 0]));
-  const result = fc.check(
+  let result;
+  await fc.assert(
     fc.property(fc.array(fc.tuple(fc.nat(7), fc.nat(3)), { maxLength: 30 }), (choices) => {
       const r = run(design, fromChoices(design, choices));
       for (const p of r.reached) counts[p]++;
       return r.broken === undefined;
     }),
-    { seed: SEED, numRuns: RUNS },
+    {
+      seed: SEED,
+      numRuns: RUNS,
+      // Hand the result over instead of throwing on a failure.
+      noDefaultPlugins: true,
+      plugins: [() => ({ onAllRunsComplete: (details) => void (result = details) })],
+    },
   );
   const counterexample = result.failed
     ? run(design, fromChoices(design, result.counterexample[0])).taken
@@ -166,22 +173,22 @@ function explore(design) {
   return { result, counterexample, counts };
 }
 
-test("hideOnDelete breaks deleteReleasesResources: the cleanup retains the deleted layer's tile", () => {
-  const { result, counterexample } = explore(DESIGNS.hideOnDelete);
+test("hideOnDelete breaks deleteReleasesResources: the cleanup retains the deleted layer's tile", async () => {
+  const { result, counterexample } = await explore(DESIGNS.hideOnDelete);
   assert.equal(result.failed, true);
   const kinds = counterexample.map((a) => a.kind);
   assert.ok(kinds.includes("deleteLayer") && kinds.includes("cleanup"), JSON.stringify(counterexample));
 });
 
-test("noAbortCheck breaks deleteReleasesResources: a late decode shows the deleted layer's tile", () => {
-  const { result, counterexample } = explore(DESIGNS.noAbortCheck);
+test("noAbortCheck breaks deleteReleasesResources: a late decode shows the deleted layer's tile", async () => {
+  const { result, counterexample } = await explore(DESIGNS.noAbortCheck);
   assert.equal(result.failed, true);
   const kinds = counterexample.map((a) => a.kind);
   assert.ok(kinds.includes("deleteLayer") && kinds.includes("complete"), JSON.stringify(counterexample));
 });
 
-test("freeOnDelete keeps deleteReleasesResources, over cases that reach every probe", () => {
-  const { result, counts } = explore(DESIGNS.freeOnDelete);
+test("freeOnDelete keeps deleteReleasesResources, over cases that reach every probe", async () => {
+  const { result, counts } = await explore(DESIGNS.freeOnDelete);
   assert.equal(result.failed, false, JSON.stringify(result.counterexample));
   console.log(`freeOnDelete: ${result.numRuns} cases; ${JSON.stringify(counts)}`);
   const min = Math.max(1, Math.floor(RUNS / 1000));

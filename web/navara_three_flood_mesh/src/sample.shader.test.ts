@@ -9,7 +9,7 @@
  * of the center's node, with a trace of its neighbours', as a pixel's
  * center lies just off the vertex.
  */
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { DataUtils } from "three";
 import { describe, expect, it } from "vitest";
 
@@ -156,7 +156,7 @@ const SLOW = { timeout: 30_000 };
 describe("sampleTimeSeriesFlood and the surface's shader", () => {
   it("agree at every cell center, frame and interpolation", SLOW, async () => {
     await fc.assert(
-      fc.asyncProperty(rowSeries, async (frames: RowFrame[]) => {
+      fc.property(rowSeries, async (frames: RowFrame[]) => {
         const series = await loadRow(frames);
         const last = series.times.length - 1;
         const shownFrames = [

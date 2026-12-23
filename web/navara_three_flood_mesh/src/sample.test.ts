@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { Temporal } from "temporal-polyfill";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -292,8 +292,8 @@ describe("timeToFrame and frameToTime over any frame times", () => {
     ({ times: dates }) as unknown as TimeSeriesFloodSeries;
 
   /** Mapping a time to a frame and back gives the time, and a later time never a lower frame. */
-  it("are inverse within a millisecond and keep the order of times", () => {
-    fc.assert(
+  it("are inverse within a millisecond and keep the order of times", async () => {
+    await fc.assert(
       fc.property(
         times,
         fc.array(fc.double({ min: 0, max: 1, noNaN: true })),

@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { pack, planPacking, type PackingPlan } from "./pack";
@@ -14,8 +14,8 @@ describe("pack", () => {
    * standard: CF Conventions 1.11 §8.1 Packed Data
    * ref: https://cfconventions.org/Data/cf-conventions/cf-conventions-1.11/cf-conventions.html#packed-data
    */
-  it("round-trips each value within half its precision, and NaN through the fill value", () => {
-    fc.assert(
+  it("round-trips each value within half its precision, and NaN through the fill value", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: -1e4, max: 1e4, noNaN: true }),
         fc.integer({ min: 0, max: 70_000 }),

@@ -25,7 +25,7 @@
 import { appendFileSync, writeFileSync } from "node:fs";
 
 import { Color } from "@navaramap/three";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { TimeSeriesFloodSeries } from "./series";
@@ -365,7 +365,7 @@ describe("the url-load lifecycle model", () => {
     if (file) writeFileSync(file, "");
     const counts = new Map<Observation, number>();
     await fc.assert(
-      fc.asyncProperty(actions, async (steps) => {
+      fc.property(actions, async (steps) => {
         tally(
           counts,
           await runCase(steps, {
@@ -389,7 +389,7 @@ describe("the url-load lifecycle model", () => {
   it("breaks neverBlank in the design that throws on a colorBy naming a missing property", async () => {
     const failure: unknown = await fc
       .assert(
-        fc.asyncProperty(actions, async (steps) => {
+        fc.property(actions, async (steps) => {
           await runCase(steps, {
             dropMissingColorBy: false,
             replay: false,
@@ -424,7 +424,7 @@ describe("the url-load lifecycle model", () => {
     async () => {
       const counts = new Map<Observation, number>();
       await fc.assert(
-        fc.asyncProperty(actions, async (steps) => {
+        fc.property(actions, async (steps) => {
           tally(
             counts,
             await runCase(steps, {

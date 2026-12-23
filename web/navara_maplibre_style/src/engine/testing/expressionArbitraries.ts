@@ -4,7 +4,7 @@
  * `@maplibre/maplibre-gl-style-spec`.
  */
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 /** Run settings; override with FC_SEED / FC_NUM_RUNS for longer runs. */
 export function fcParams(numRuns: number): fc.Parameters<unknown> {

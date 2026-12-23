@@ -42,7 +42,7 @@
  *
  * Run deeper with `FC_NUM_RUNS=2000 FC_SEED=<n>`.
  */
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   BoxGeometry,
   Group,
@@ -812,9 +812,9 @@ const runs = Number(process.env.FC_NUM_RUNS ?? 128);
 const seed = Number(process.env.FC_SEED ?? PR_SEED);
 
 describe("Motion and its targets under random sequences", () => {
-  it("keeps every target in one state, patched once, as the contract says", () => {
+  it("keeps every target in one state, patched once, as the contract says", async () => {
     const counts = new Map<Reached, number>();
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(action, { maxLength: 32 }), (actions) => {
         const reached = new Set<Reached>();
         explore(

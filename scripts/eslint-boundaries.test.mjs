@@ -79,7 +79,7 @@ test("a model imports only fast-check and other models, statically or not", asyn
     'const c = require("../c");', // 10
     'export type T = import("../desc").Desc;', // 11
     'export type U = typeof import("@navaramap/three");', // 12
-    'import fc from "fast-check";', // 13: allowed from here on
+    'import * as fc from "fast-check";', // 13: allowed from here on
     'export type V = import("./v.model").V;',
     'import { d } from "./d.model";',
     'import type { E } from "../e/e.model.ts";',
@@ -166,7 +166,7 @@ test("a model among the oracle modules keeps the model rules", async () => {
     'import { a } from "./metadata";', // 1
     'import { b } from "@navaramap/three";', // 2
     'import { c } from "@navaramap/three-testing";', // 3
-    'import fc from "fast-check";',
+    'import * as fc from "fast-check";',
     "export const used = [a, b, c, fc];",
   ]);
   assert.deepEqual(found, [

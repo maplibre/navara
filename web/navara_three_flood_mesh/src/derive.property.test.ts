@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -38,8 +38,8 @@ const maskedGrid = fc
 
 describe("squaredDistanceTo", () => {
   /** The transform gives the exact squared distance to the nearest masked cell, for any mask and cell spacing. */
-  it("equals the brute-force squared distance to the nearest masked cell, with any spacing", () => {
-    fc.assert(
+  it("equals the brute-force squared distance to the nearest masked cell, with any spacing", async () => {
+    await fc.assert(
       fc.property(maskedGrid, ({ width, height, mask, dx, dy }) => {
         const d = squaredDistanceTo(mask, width, height, dx, dy);
         for (let i = 0; i < mask.length; i++) {
@@ -63,8 +63,8 @@ describe("squaredDistanceTo", () => {
 
 describe("signedDistance", () => {
   /** The sign of the distance tells a wet cell from a dry one, so the shoreline lies between them. */
-  it("is negative at the wet cells and positive at the dry ones", () => {
-    fc.assert(
+  it("is negative at the wet cells and positive at the dry ones", async () => {
+    await fc.assert(
       fc.property(maskedGrid, ({ width, height, mask, dx, dy }) => {
         const d = signedDistance(mask, width, height, dx, dy);
         const signs = Array.from(d, Math.sign);
@@ -77,8 +77,8 @@ describe("signedDistance", () => {
 
 describe("extendValues", () => {
   /** Extending values keeps the known ones and fills every reachable node with a value inside their range. */
-  it("keeps the known values, fills each node reachable from one within their range, and leaves the rest", () => {
-    fc.assert(
+  it("keeps the known values, fills each node reachable from one within their range, and leaves the rest", async () => {
+    await fc.assert(
       fc.property(
         maskedGrid.chain((grid) =>
           fc.record({
@@ -141,8 +141,8 @@ describe("fillNearestValues", () => {
    * reachable from a known one without passing a kept node one of the known
    * values, so a category stays one.
    */
-  it("keeps the known values and the kept nodes, and fills each node reachable around the kept ones with a known value", () => {
-    fc.assert(
+  it("keeps the known values and the kept nodes, and fills each node reachable around the kept ones with a known value", async () => {
+    await fc.assert(
       fc.property(
         maskedGrid.chain((grid) =>
           fc.record({

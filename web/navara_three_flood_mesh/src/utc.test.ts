@@ -4,7 +4,7 @@
  * zone of the machine; a form it does not know is NaN.
  * ref: https://cfconventions.org/Data/cf-conventions/cf-conventions-1.11/cf-conventions.html#time-coordinate
  */
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { parseUtc } from "./utc";
@@ -77,7 +77,7 @@ describe("parseUtc", () => {
    * ref: https://www.rfc-editor.org/rfc/rfc7231#section-7.1.1.1
    * ref: https://tc39.es/ecma262/#sec-date.parse
    */
-  it("reads the IMF-fixdate toUTCString writes, and no other such form", () => {
+  it("reads the IMF-fixdate toUTCString writes, and no other such form", async () => {
     expect(parseUtc("Fri, 11 Mar 2011 05:46:00 GMT")).toBe(
       Date.UTC(2011, 2, 11, 5, 46),
     );
@@ -86,7 +86,7 @@ describe("parseUtc", () => {
     expect(parseUtc("Fri, 1 Mar 2011 05:46:00 GMT")).toBeNaN();
     expect(parseUtc("Fri, 11 Mar 11 05:46:00 GMT")).toBeNaN();
     expect(parseUtc("Fri, 31 Feb 2011 05:46:00 GMT")).toBeNaN();
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.integer({
           min: Date.UTC(1000, 0, 1) / 1000,
@@ -120,7 +120,7 @@ describe("parseUtc", () => {
    * Every syntax read gives the instant `Date.UTC` gives for the same
    * fields, less the zone's offset.
    */
-  it("reads every accepted syntax as Date.UTC does", () => {
+  it("reads every accepted syntax as Date.UTC does", async () => {
     const pad = (n: number, padded: boolean) =>
       padded ? String(n).padStart(2, "0") : String(n);
     const syntax = fc.record({
@@ -148,7 +148,7 @@ describe("parseUtc", () => {
         "+h",
       ),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(syntax, (s) => {
         const { dateSeparator: ds, padded } = s;
         let text = `${s.year}${ds}${pad(s.month, padded)}${ds}${pad(s.day, padded)}`;

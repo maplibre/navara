@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   LinearFilter,
   NearestFilter,
@@ -873,9 +873,9 @@ const seed = Number(process.env.FC_SEED ?? PR_SEED);
  * `FC_NUM_RUNS=2000 FC_SEED=<n>`.
  */
 describe("BakedRasterDrapeResolver re-bake against the string signature", () => {
-  it("re-bakes on an update exactly when the string signature, computed while the slots are not settled, changed or a re-bake was forced", () => {
+  it("re-bakes on an update exactly when the string signature, computed while the slots are not settled, changed or a re-bake was forced", async () => {
     const counts = new Map<Reached, number>();
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(action, { maxLength: 48, size: "max" }),
         (actions) => {

@@ -16,7 +16,7 @@
  * row's high byte dropped (past 255); the row not clamped to the texture
  * (past its rows).
  */
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   Color,
   DataTexture,
@@ -289,11 +289,11 @@ describe.each([
   ["lit", true],
   ["unlit", false],
 ])("a %s terrain tile", (_, lit) => {
-  it("shades every texel with the settings of the layer that won it, whatever the tile composited before", () => {
+  it("shades every texel with the settings of the layer that won it, whatever the tile composited before", async () => {
     // Every run composites the same tile, so a row holds the previous run's
     // layer before it is written.
     let vectorColumns = 0;
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(rasterArb, { maxLength: BOUNDARY }),
         fc.array(vectorArb, { maxLength: MAX_TEXTURES - BOUNDARY }),
