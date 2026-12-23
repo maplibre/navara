@@ -1,3 +1,5 @@
+// test-floor: the composite has no water feature; a layer's water flag is in
+// its settings row (layerSettings.test.ts).
 import { describe, expect, it } from "vitest";
 
 import type { CompositeFeatures } from "../../../tileTexture/types";
@@ -10,7 +12,6 @@ import {
 
 const OFF: CompositeFeatures = {
   hasHillshade: false,
-  hasWater: false,
   hasElevationHeatmap: false,
   hasWatermask: false,
 };
@@ -24,17 +25,16 @@ const compose = (features: CompositeFeatures, numTextures: number) =>
 describe("compositeFeatureKey", () => {
   it("is unique per feature combination", () => {
     const keys = new Set<string>();
-    for (let mask = 0; mask < 16; mask++) {
+    for (let mask = 0; mask < 8; mask++) {
       keys.add(
         compositeFeatureKey({
           hasHillshade: !!(mask & 1),
           hasElevationHeatmap: !!(mask & 2),
-          hasWater: !!(mask & 4),
-          hasWatermask: !!(mask & 8),
+          hasWatermask: !!(mask & 4),
         }),
       );
     }
-    expect(keys.size).toBe(16);
+    expect(keys.size).toBe(8);
   });
 });
 
@@ -45,26 +45,22 @@ describe("composeCompositeContributions", () => {
     expect(c.globalUniformDecls).toBe("");
     expect(c.includes).toBe("");
     expect(c.sampleProducer).toBeUndefined();
-    expect(c.perSlotPostSample({ k: 0, absSlot: 0, isVector: false })).toBe("");
-    expect(c.perSlotOnWinner({ k: 0, absSlot: 0, isVector: false })).toBe("");
+    expect(c.perSlotPostSample({ k: 0 })).toBe("");
   });
 
-  it("orders slot uniform declarations hillshade → elevation → water", () => {
+  it("orders slot uniform declarations hillshade before elevation", () => {
     const c = compose(
       {
         hasHillshade: true,
         hasElevationHeatmap: true,
-        hasWater: true,
         hasWatermask: false,
       },
       2,
     );
     const hill = c.slotUniformDecls.indexOf("uIsHillshades");
     const elev = c.slotUniformDecls.indexOf("uElevationHeatmapParams");
-    const water = c.slotUniformDecls.indexOf("uWaters");
     expect(hill).toBeGreaterThanOrEqual(0);
     expect(hill).toBeLessThan(elev);
-    expect(elev).toBeLessThan(water);
   });
 
   it("orders the post-loop blocks hillshade before watermask", () => {
@@ -79,17 +75,7 @@ describe("composeCompositeContributions", () => {
     expect(compose(OFF, 1).sampleProducer).toBeUndefined();
     const c = compose({ ...OFF, hasElevationHeatmap: true }, 1);
     expect(c.sampleProducer).toBeDefined();
-    expect(c.sampleProducer?.({ k: 0, absSlot: 0, isVector: false })).toContain(
-      "sampleElevationBilinear",
-    );
+    expect(c.sampleProducer?.({ k: 0 })).toContain("sampleElevationBilinear");
     expect(c.includes).toContain("sampleElevationBilinear");
-  });
-
-  it("writes the per-slot water flag only when water is on", () => {
-    const ctx = { k: 1, absSlot: 1, isVector: false };
-    expect(compose(OFF, 2).perSlotOnWinner(ctx)).toBe("");
-    expect(
-      compose({ ...OFF, hasWater: true }, 2).perSlotOnWinner(ctx),
-    ).toContain("isWater = uWaters[1]");
   });
 });

@@ -5,10 +5,6 @@
 export type CompositeSlotContext = {
   /** Compact slot index `[0, rasterCount + vectorCount)`. */
   k: number;
-  /** Absolute slot index baked into `winningSlot` for the main shader. */
-  absSlot: number;
-  /** True when the slot lives in the vector region (≥ rasterCount). */
-  isVector: boolean;
 };
 
 /**
@@ -36,8 +32,6 @@ export type CompositeShaderContributions = {
   sampleProducer?: (ctx: CompositeSlotContext) => string;
   /** Additive transform applied to `texColor${k}` after sampling (hillshade). */
   perSlotPostSample: (ctx: CompositeSlotContext) => string;
-  /** Additive attr update when a slot wins the alpha-over blend (water). */
-  perSlotOnWinner: (ctx: CompositeSlotContext) => string;
   /** GLSL injected after the slot loop (hillshade normal pass, watermask). */
   postLoop: string;
 };

@@ -1,3 +1,5 @@
+// test-floor: the decode the removed string checks named is read back from the
+// G-buffer in tileSettings.browser.test.ts.
 import { describe, expect, it } from "vitest";
 
 import {
@@ -17,22 +19,19 @@ const FEATURES_OFF: TileShaderFeatures = {
 
 describe("generateTileCommonInjection", () => {
   it("declares the three atlas samplers", () => {
-    const src = generateTileCommonInjection(8);
+    const src = generateTileCommonInjection();
     expect(src).toContain("uniform sampler2D uColorAtlas;");
     expect(src).toContain("uniform sampler2D uAttrAtlas;");
     expect(src).toContain("uniform sampler2D uNormalAtlas;");
   });
 
-  it("sizes per-slot uniform arrays to the requested slot count", () => {
-    const src = generateTileCommonInjection(16);
-    expect(src).toContain("uniform float uShininesses[16];");
-    expect(src).toContain("uniform vec3 uEmissiveColors[16];");
-    expect(src).toContain("uniform float uEffectIdsMasks[16];");
+  it("declares no per-slot uniform array", () => {
+    expect(generateTileCommonInjection()).not.toMatch(/uniform[^;]*\[/);
   });
 });
 
 describe("generateTileMapFragment", () => {
-  const src = generateTileMapFragment(16);
+  const src = generateTileMapFragment();
 
   it("discards fragments outside the fill quadrants", () => {
     expect(src).toContain("if (uFillQuadrants != 0) {");
@@ -46,26 +45,20 @@ describe("generateTileMapFragment", () => {
     expect(attrMatches.length).toBe(1);
   });
 
-  it("decodes winning slot from attr.a as (n*255) - 1", () => {
-    expect(src).toContain("int winIdx = int(round(atlasAttr.a * 255.0)) - 1;");
-  });
-
-  it("masks colour by attr.g and snapshots into nvr_pickColor on picking pass", () => {
+  it("masks colour where no vector layer won and snapshots into nvr_pickColor on picking pass", () => {
     // Raster pixels contribute 0 (no entity); vector pixels keep the pick
     // ID written into atlasColor by the per-layer RT pass. We snapshot the
     // masked value BEFORE the diffuse merge so the dithering-stage override
     // writes it straight to gl_FragColor without lighting/tonemapping/fog
     // corruption.
-    expect(src).toContain("if (uPickable > 0.)");
-    expect(src).toContain("atlasColor.rgb *= atlasAttr.g;");
+    expect(src).toContain("if (uPickable > 0. && !isTexturizedLayer) {");
     expect(src).toContain("vec3 nvr_pickColor = atlasColor.rgb;");
   });
 
-  it("indexes per-slot uniforms with winIdx (no loop)", () => {
-    expect(src).toContain("uShininesses[winIdx]");
-    expect(src).toContain("uReflectivities[winIdx]");
-    // Should not loop over slots — the dynamic index is the whole point.
-    expect(src).not.toMatch(/for\s*\(/);
+  it("reads the settings only where a vector layer won", () => {
+    const branch = src.indexOf("if (isTexturizedLayer) {");
+    expect(branch).toBeGreaterThan(0);
+    expect(src.indexOf("texelFetch(uLayerSettings")).toBeGreaterThan(branch);
   });
 
   it("uses premultiplied 'over' blend so transparent atlas keeps base color", () => {
@@ -77,14 +70,11 @@ describe("generateTileMapFragment", () => {
     expect(src).not.toMatch(/mix\(diffuseColor\.rgb,\s*atlasColor\.rgb/);
   });
 
-  it("makes a vector winner water only through its own water flag", () => {
-    // attr.r ORs the watermask in, so a non-water vector layer over the sea
-    // would otherwise grow waves.
+  it("decides the watermask's water without the settings", () => {
+    // The unlit path reads watermaskWater, and lost the WebGL context on iOS
+    // when that depended on a layer's water flag.
     expect(src).toContain(
-      "vec2 tileWaterParams = (hasWinner && isTexturizedLayer) ? uWaterParams[winIdx] : vec2(uWaterMaskExaggeration, 1.0);",
-    );
-    expect(src).toContain(
-      "bool tileWater = useWater && tileWaterParams.y > 0.5;",
+      "bool watermaskWater = atlasAttr.g > 0.5 && !isTexturizedLayer;",
     );
   });
 });
@@ -144,7 +134,7 @@ describe("generateTileNormalFragmentMaps", () => {
     });
     expect(src).toContain("nvrWaterSurface(");
     // The sea keeps its waves around a river, and each layer keeps its own.
-    expect(src.includes("1 + winIdx - TILE_FIRST_VECTOR_SLOT")).toBe(
+    expect(src.includes("origNormal, tileWaveExaggeration, tileWaves)")).toBe(
       "hasWater" in features,
     );
     // The coordinate takes derivatives, so it stays outside the branch.

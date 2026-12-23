@@ -205,10 +205,10 @@ stencil to the part of its own square no finer source took), so the target ends 
 extent. The composite pass then pastes it like a raster layer (identity UV in
 longitude, latitude reprojected).
 
-`VectorDrapeResolver.bindSlots` then points the slot's texture at its bake and copies a
-**representative** source mesh's enhancer state (water/specular/emissive/effect id, …)
-into the main shader's per-slot uniforms via `copyMeshAttrs`. Any source mesh
-of a layer works as the representative because these attributes are uniform across a
+`VectorDrapeResolver.bindSlots` then points the slot's texture at its bake and reads
+the layer's settings (water/specular/emissive/effect id, …) from a **representative**
+source mesh; the composite pass writes them to the settings texture the main shader
+reads. Any source mesh of a layer works as the representative because these attributes are uniform across a
 clamp-to-ground layer's tiles. See
 [TILE_TEXTURE_COMPOSITING.md](TILE_TEXTURE_COMPOSITING.md) for how the bake and paste
 consume this.

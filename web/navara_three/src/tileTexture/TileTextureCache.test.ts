@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 
+import { DEFAULT_LAYER_SETTINGS } from "./layerSettings";
 import { TileTextureCache } from "./TileTextureCache";
 import type { AtlasFactory, CompositeAtlas } from "./types";
 
@@ -197,6 +198,34 @@ describe("TileTextureCache.dropAtlas", () => {
   });
 });
 
+describe("TileTextureCache layer settings", () => {
+  const giveBack: [string, (cache: TileTextureCache) => void][] = [
+    ["release", (cache) => cache.release(1n)],
+    ["releaseAtlas", (cache) => cache.releaseAtlas(1n)],
+    ["dropAtlas", (cache) => cache.dropAtlas(1n)],
+    ["disposeAll", (cache) => cache.disposeAll()],
+  ];
+  it.each(giveBack)(
+    "%s frees the settings texture with the atlas",
+    (_, free) => {
+      const { cache } = makeCache(2);
+      const out = cache.acquire(1n);
+      bake(cache, 1n);
+      cache.getEntry(1n)?.settings.write([DEFAULT_LAYER_SETTINGS]);
+      const disposed = vi.fn();
+      out.settings?.addEventListener("dispose", disposed);
+
+      // disposeAll reports the handle still held.
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      free(cache);
+      error.mockRestore();
+
+      expect(disposed).toHaveBeenCalledOnce();
+      expect(out.settings).toBeNull();
+    },
+  );
+});
+
 describe("TileTextureCache atlas pooling", () => {
   it("pools a fully-released atlas and reuses it for the next bake", () => {
     const { cache, factory } = makeCache(2);
@@ -292,7 +321,7 @@ describe("TileTextureCache.prepareAtlasForBake", () => {
     const withNormal = bake(cache, 1n, true);
     expect(factory).toHaveBeenLastCalledWith(512, true);
     // Every holder of the outputs follows the swap.
-    expect(cache.getOutputs(1n)).toBe(out);
+    expect(cache.getEntry(1n)?.outputs).toBe(out);
     expect(out).toMatchObject({
       color: withNormal.color,
       attr: withNormal.attr,

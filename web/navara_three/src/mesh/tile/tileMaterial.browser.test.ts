@@ -16,8 +16,8 @@ import { afterAll, describe, expect, it } from "vitest";
 import { defineMeshShaderCases } from "../../core";
 import type { TileShaderFeatures } from "../../material/macro/tileShader";
 import { IDENTITY_TERRAIN_EXAGGERATION } from "../../terrain/exaggeration";
-import { texturizedVectorSlots, tileTextureSlots } from "../../textures";
-import { atlasUniforms } from "../../tileTexture";
+import { tileTextureSlots } from "../../textures";
+import type { CompositeOutputs } from "../../tileTexture";
 import { DEFAULT_WAVE_CONDITIONS, WaterState } from "../../water/waterState";
 
 import {
@@ -34,13 +34,14 @@ import { TileMesh } from ".";
 // (each G-buffer layout, the view's `lit` on and off) and drawn once in each
 // depth mode.
 //
-// Faults planted by hand (2026-12-18), each on SwiftShader, an undeclared
+// Faults planted by hand (2026-12-22), each on SwiftShader, an undeclared
 // identifier fails only the draws that compile it: in the hillshade block of
-// generateTileNormalFragmentMaps, the 396 hillshade draws; in its wave index
-// for a water layer, the 432 draws with one; in its wave index for the
-// watermask alone, the 216 draws with a watermask and no water layer; under
+// generateTileNormalFragmentMaps, the 288 hillshade draws; in its wave index
+// for a water layer, the 288 draws with one; in its wave index for the
+// watermask alone, the 144 draws with a watermask and no water layer; in the
+// settings row's branch of generateTileMapFragment, all 612 draws; under
 // USE_VERTEX_NORMAL, the 288 draws with vertex normals; in the envmap_fragment
-// replacement, the 396 Lambert draws with the sky's env map. A key added to
+// replacement, the 288 Lambert draws with the sky's env map. A key added to
 // TileShaderFeatures fails to type-check below until it is listed.
 //
 // A tile with vertex normals and one without never share a program: three
@@ -52,8 +53,6 @@ type TileShaderConfig = {
   useNormal: boolean;
   hasNormalAttribute: boolean;
   features: TileShaderFeatures;
-  /** An elevation heatmap reserves the color map's texture unit. */
-  colorMapTexture: boolean;
   /**
    * The sky's environment map, which a tile created once the view has one
    * reflects (`USE_ENVMAP`).
@@ -86,16 +85,12 @@ const FEATURE_SETS: TileShaderFeatures[] = Array.from(
     ) as TileShaderFeatures,
 );
 
-const hasWaterSurface = (features: TileShaderFeatures) =>
-  features.hasWater || features.hasWatermask;
-
 function caseName(config: TileShaderConfig): string {
   const on = FEATURE_KEYS.filter((key) => config.features[key]);
   return [
     config.useNormal ? "lambert" : "basic",
     on.length ? on.join(" + ") : "no feature",
     config.hasNormalAttribute ? "vertex normals" : null,
-    config.colorMapTexture ? "color map reserved" : null,
     config.envMap ? "sky env map" : null,
   ]
     .filter(Boolean)
@@ -105,32 +100,23 @@ function caseName(config: TileShaderConfig): string {
 const OFF = FEATURE_SETS[0];
 
 /**
- * The tile programs a view can draw, before the sky's env map. A basic material compiles no feature
- * (`shouldUseNormal` picks Lambert for a normal attribute or a hillshade, and
- * the features only reach Lambert's shader). The color map's reserved unit
- * moves the vector slots, which only the water surface's defines read.
+ * The tile programs a view can draw, before the sky's env map. A basic
+ * material compiles no feature (`shouldUseNormal` picks Lambert for a normal
+ * attribute or a hillshade, and the features only reach Lambert's shader).
  */
 const PROGRAMS: Omit<TileShaderConfig, "envMap">[] = [
   {
     useNormal: false,
     hasNormalAttribute: false,
     features: OFF,
-    colorMapTexture: false,
   },
   ...FEATURE_SETS.flatMap((features) =>
     [false, true].map((hasNormalAttribute) => ({
       useNormal: true,
       hasNormalAttribute,
       features,
-      colorMapTexture: false,
     })),
   ),
-  ...FEATURE_SETS.filter(hasWaterSurface).map((features) => ({
-    useNormal: true,
-    hasNormalAttribute: false,
-    features,
-    colorMapTexture: true,
-  })),
 ];
 
 /** Each program, with the sky's env map and without. */
@@ -139,13 +125,19 @@ const CONFIGS: TileShaderConfig[] = PROGRAMS.flatMap((program) =>
 );
 
 /** One texel standing in for each of the tile's composite atlases. */
-function atlasStandIn() {
+function outputsStandIn(): CompositeOutputs {
   const texel = () => {
     const texture = new DataTexture(new Uint8Array(4), 1, 1);
     texture.needsUpdate = true;
     return texture;
   };
-  return atlasUniforms({ color: texel(), attr: texel(), normal: texel() });
+  return {
+    color: texel(),
+    attr: texel(),
+    normal: texel(),
+    settings: null,
+    waves: [],
+  };
 }
 
 /** A tile of two triangles. */
@@ -176,23 +168,14 @@ function tileMaterial(
   renderer: WebGLRenderer,
   config: TileShaderConfig,
 ): TileMaterial {
-  const maxTextures = tileTextureSlots(renderer.capabilities.maxTextures);
   return createTileMaterial({
     useNormal: config.useNormal,
     color: 0xffffff,
-    maxTextures,
-    numTexturizedVector: texturizedVectorSlots({
-      maxTextures,
-      maxAnisotropy: 1,
-      minFilter: 0,
-      magFilter: 0,
-      useMipmaps: false,
-      additionalTexturesInUse: { colorMapTexture: config.colorMapTexture },
-    }),
+    maxTextures: tileTextureSlots(renderer.capabilities.maxTextures),
     envMap: config.envMap ? skyEnvMap : null,
     water,
     terrainExaggeration: { value: IDENTITY_TERRAIN_EXAGGERATION },
-    atlas: atlasStandIn(),
+    outputs: outputsStandIn(),
     fillQuadrants: 0,
     waterMaskWaves: () => water.createWaves(DEFAULT_WAVE_CONDITIONS).waves,
     state: () => ({

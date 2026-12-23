@@ -33,6 +33,7 @@ import {
   COMPOSITE_VERTEX_SHADER,
   createCoreUniformMutates,
   createCompositeLayerEnhancers,
+  NO_SETTINGS_ROW,
   type CompositeLayerEnhancer,
   type CompositeUniformTarget,
   type CoreUniformMutates,
@@ -50,6 +51,7 @@ import {
   DrapeLineRebakeTurns,
   nextDrapeLineZoom,
 } from "./drapeLineScale";
+import type { LayerSettings } from "./layerSettings";
 import type { SlotPlan } from "./SlotPlanner";
 import { TileTextureCache } from "./TileTextureCache";
 import type {
@@ -105,9 +107,8 @@ export const defaultAtlasFactory =
       stencilBuffer: false,
     });
     const [color, attr, normal] = target.textures;
-    // attr.a packs the winning slot index: a filtered fetch between two slots
-    // decodes to a slot that never won the texel, and the flags in attr.r/g
-    // must describe the same winner as that index.
+    // attr packs the winner's settings row: a filtered fetch between two
+    // rows decodes to a layer that never won the texel.
     attr.minFilter = NearestFilter;
     attr.magFilter = NearestFilter;
     return {
@@ -139,6 +140,11 @@ export function atlasUniforms(outputs: CompositeOutputs) {
     uNormalAtlas: {
       get value() {
         return outputs.normal;
+      },
+    },
+    uLayerSettings: {
+      get value() {
+        return outputs.settings;
       },
     },
   };
@@ -356,17 +362,6 @@ export class TileTextureCompositor {
     this.cache.release(handle);
   }
 
-  /** Refcount-neutral accessor for an already-acquired handle's atlas. */
-  acquireOutputs(handle: TileHandle): CompositeOutputs {
-    const out = this.cache.getOutputs(handle);
-    if (!out) {
-      throw new Error(
-        `TileTextureCompositor: handle not acquired before requesting outputs`,
-      );
-    }
-    return out;
-  }
-
   markDirty(handle: TileHandle, reason: DirtyReason): void {
     this.cache.markDirty(handle, reason);
   }
@@ -375,13 +370,15 @@ export class TileTextureCompositor {
     return this.cache.releaseAtlas(handle);
   }
 
-  /** GPU bytes the handle's atlas holds: one size² RGBA8 texture per
-   * attachment, 0 before the first composite pass picks the atlas and while
-   * the tile has nothing to composite (see `runCompositePassIfDirty`). */
-  atlasGpuBytes(handle: TileHandle): number {
-    const atlas = this.cache.getEntry(handle)?.atlas;
-    if (!atlas) return 0;
-    return this.size * this.size * 4 * (atlas.normal ? 3 : 2);
+  /** GPU bytes the handle's composite outputs hold: one size² RGBA8 texture
+   * per attachment of the atlas, plus the settings texture. 0 before the first
+   * composite pass picks the atlas and while the tile has nothing to composite
+   * (see `runCompositePassIfDirty`). */
+  outputsGpuBytes(handle: TileHandle): number {
+    const entry = this.cache.getEntry(handle);
+    if (!entry?.atlas) return 0;
+    const attachments = entry.atlas.normal ? 3 : 2;
+    return this.size * this.size * 4 * attachments + entry.settings.gpuBytes;
   }
 
   // ---------------------------------------------------------------------
@@ -878,8 +875,9 @@ export class TileTextureCompositor {
    *
    * The pass writes:
    *   color  attachment  = alpha-composited diffuse over N slots
-   *   attr   attachment  = water + texturized-layer flags + winning slot idx
+   *   attr   attachment  = the winner's settings row + watermask
    *   normal attachment  = hillshade normal (a = 0 where no hillshade won)
+   * and, with them, the settings rows `attr` names (`LayerSettingsTable`).
    *
    * The atlas has the normal attachment iff `withNormal`, which the caller
    * sets when its main shader samples it (see
@@ -890,7 +888,7 @@ export class TileTextureCompositor {
    * A tile with no active slot and no watermask has nothing to composite: it
    * takes no atlas and gives back the one it holds. Its main shader then
    * samples three's 1×1 all-zero texture for every attachment, which reads
-   * as the cleared atlas would: no color over the base, no winner, no water,
+   * as the cleared atlas would: no color over the base, no settings row, no water,
    * no hillshade normal.
    *
    * Returns true when the pass ran, so the atlas the handle holds may have
@@ -907,7 +905,7 @@ export class TileTextureCompositor {
 
     // A slot-independent feature can still need the atlas with no active
     // slot. Currently that's watermask only: it samples a per-tile texture
-    // and bakes the result into attr.r so water reflection works on tiles
+    // and bakes the result into attr.g so water reflection works on tiles
     // that have no raster/vector layers (e.g. open-ocean quantized-mesh).
     if (plan.rasterCount + plan.vectorCount === 0 && !features.hasWatermask) {
       this.cache.dropAtlas(handle);
@@ -924,7 +922,8 @@ export class TileTextureCompositor {
 
     const mat = this.getOrCreateMaterial(plan, features, withNormal);
 
-    this.bindUniforms(mat, plan, globals);
+    const settings = this.bindUniforms(mat, plan, globals);
+    this.cache.getEntry(handle)?.settings.write(settings);
     this.quadMesh.material = mat.material;
 
     this.renderer.setRenderTarget(atlas.target);
@@ -948,9 +947,8 @@ export class TileTextureCompositor {
     features: CompositeFeatures,
     withNormal: boolean,
   ): CachedMaterial {
-    const { rasterCount, vectorCount, boundary } = plan;
-    const numTextures = rasterCount + vectorCount;
-    const key = `${rasterCount}|${vectorCount}|${boundary}|${withNormal}|${compositeFeatureKey(features)}`;
+    const numTextures = plan.rasterCount + plan.vectorCount;
+    const key = `${numTextures}|${withNormal}|${compositeFeatureKey(features)}`;
     const cached = this.materialCache.get(key);
     if (cached) return cached;
 
@@ -986,9 +984,7 @@ export class TileTextureCompositor {
       uniforms,
       vertexShader: COMPOSITE_VERTEX_SHADER,
       fragmentShader: buildCompositeFragmentShader(
-        rasterCount,
-        vectorCount,
-        boundary,
+        numTextures,
         composeCompositeContributions(chain, numTextures),
         withNormal,
       ),
@@ -1007,19 +1003,25 @@ export class TileTextureCompositor {
     return entry;
   }
 
+  /** Bind the plan's layers to the composite material. Returns the settings
+   * its slots' rows index. */
   private bindUniforms(
     mat: CachedMaterial,
     plan: SlotPlan,
     globals: CompositeGlobals,
-  ): void {
+  ): LayerSettings[] {
+    const settings: LayerSettings[] = [];
     // Single pass over the compact slots: the base binds the core uniforms and
     // each active enhancer fills its own per-slot ref for the same slot.
     for (let k = 0; k < mat.numTextures; k++) {
       const layer = plan.slots[k]?.layer;
-      mat.core.bindSlot(k, layer);
+      const own = layer?.kind === "raster" ? layer.settings : undefined;
+      const row = own ? settings.push(own) - 1 : NO_SETTINGS_ROW;
+      mat.core.bindSlot(k, layer, row);
       for (const enhancer of mat.chain) enhancer.bindSlot?.(k, layer);
     }
     for (const enhancer of mat.chain) enhancer.bindGlobal?.(globals);
+    return settings;
   }
 
   // ---------------------------------------------------------------------

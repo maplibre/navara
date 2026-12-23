@@ -177,7 +177,7 @@ export function getCompositeAtlasSize(isMobile: boolean): number {
  * costs ~2MB, or ~3MB with hillshade. The Rust terrain reservation stands in for a tile before it is
  * rendered, so the atlas hint is the hillshade size: a lower one would let a
  * hillshade burst past the load gate. The rendered tile reports its actual
- * size (`TileTextureCompositor.atlasGpuBytes`). The ledger must match reality
+ * size (`TileTextureCompositor.outputsGpuBytes`). The ledger must match reality
  * or the map settles far too coarse.
  */
 export function getDefaultMemoryCostHints(

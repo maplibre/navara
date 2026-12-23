@@ -758,9 +758,8 @@ no separate treatment. The RTC origin itself is derived from the *unextended*
 extent, so the terrain grid keeps its precision and only the cap pays the
 distance.
 
-The cap is textured by the tile's own compositor atlas
-(`compositor.acquireOutputs(handle)`) plus the per-slot hillshade, water, and
-effect uniform arrays, so it cannot be moved to a standalone pole-centred mesh
+The cap is textured by the tile's own composite outputs
+(`compositor.acquire(handle)`: the atlas and the layers' settings), so it cannot be moved to a standalone pole-centred mesh
 without reimplementing the whole drape and appearance path. Caps stay per-tile
 and close their seams geometrically.
 

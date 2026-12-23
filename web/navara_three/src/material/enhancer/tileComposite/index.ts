@@ -3,6 +3,7 @@ export {
   compositeSlotMarker,
   createCoreUniformMutates,
   COMPOSITE_VERTEX_SHADER,
+  NO_SETTINGS_ROW,
 } from "./tileCompositeBaseEnhancer";
 export type {
   CompositeShaderContributions,
@@ -19,5 +20,4 @@ export {
 } from "./compose";
 export { createTileHillshadeEnhancer } from "./tileHillshadeEnhancer";
 export { createTileElevationHeatmapEnhancer } from "./tileElevationHeatmapEnhancer";
-export { createTileWaterEnhancer } from "./tileWaterEnhancer";
 export { createTileWatermaskEnhancer } from "./tileWatermaskEnhancer";

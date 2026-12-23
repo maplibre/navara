@@ -4,16 +4,12 @@ import type {
 } from "./types";
 
 /**
- * Per-slot marker comment, used by unit tests to assert that a given compact
- * slot maps to the expected absolute slot + region. Exported so tests build
- * the same string the shader emits — single source of truth for the format.
+ * Per-slot marker comment, used by unit tests to count the emitted slots.
+ * Exported so tests build the same string the shader emits — single source of
+ * truth for the format.
  */
-export const compositeSlotMarker = (
-  compactSlot: number,
-  absoluteSlot: number,
-  isVector: boolean,
-): string =>
-  `// ---- compact slot ${compactSlot} (absolute slot ${absoluteSlot}, ${isVector ? "vector" : "raster"}) ----`;
+export const compositeSlotMarker = (compactSlot: number): string =>
+  `// ---- compact slot ${compactSlot} ----`;
 
 /**
  * True only in vitest runs (Vite sets MODE="test"). Gates injection of
@@ -23,14 +19,8 @@ export const compositeSlotMarker = (
  */
 const EMIT_SHADER_DEBUG_COMMENTS = import.meta.env?.MODE === "test";
 
-const emitSlotMarker = (
-  compactSlot: number,
-  absoluteSlot: number,
-  isVector: boolean,
-): string =>
-  EMIT_SHADER_DEBUG_COMMENTS
-    ? `  ${compositeSlotMarker(compactSlot, absoluteSlot, isVector)}`
-    : "";
+const emitSlotMarker = (compactSlot: number): string =>
+  EMIT_SHADER_DEBUG_COMMENTS ? `  ${compositeSlotMarker(compactSlot)}` : "";
 
 /**
  * Default raster sampler: a straight texture fetch tinted by the per-slot color.
@@ -46,36 +36,33 @@ const defaultRasterSampleProducer = ({ k }: CompositeSlotContext): string => `
  *
  * The base owns:
  *   - the `main()` scaffold + the standard local accumulators,
- *   - the core per-slot uniforms (shows/colors/opacities/textures/uv),
- *   - the compact→absolute slot mapping (baked into `winningSlot`),
+ *   - the core per-slot uniforms (shows/colors/opacities/textures/uv and the
+ *     layer's settings row),
  *   - the alpha-over blend and the MRT output writes.
  *
- * Everything feature-specific (hillshade, elevation heatmap, water, watermask)
+ * Everything feature-specific (hillshade, elevation heatmap, watermask)
  * flows in through `contributions`, so the skeleton stays expression-agnostic.
  *
  * MRT outputs (WebGL2 layout(location=…)):
  *   0: colorBuffer  — composited diffuse (RGBA)
- *   1: attrBuffer   — packed material attrs (RGBA8):
- *                       r = isWater, g = isTexturized, b = 0,
- *                       a = (winSlot + 1) / 255 — 0 means no winner
+ *   1: attrBuffer   — RGBA8. r and b are the low and high byte of
+ *                       (settings row of the winning layer) + 1, 0 when a
+ *                       raster layer or none won; g = watermask;
+ *                       a = 1 where a layer won
  *   2: normalBuffer — hillshade normal in [0,1]; .a = the hillshade's opacity,
  *                     0 when there is none.
  *                     Declared only when `writesNormal`, i.e. the target atlas
  *                     has the normal attachment.
  */
 export function buildCompositeFragmentShader(
-  rasterCount: number,
-  vectorCount: number,
-  texturizedSceneIndexFrom: number,
+  numTextures: number,
   contributions: CompositeShaderContributions,
   writesNormal: boolean,
 ): string {
-  const numTextures = rasterCount + vectorCount;
-
   // Per-slot uniform arrays are elided when numTextures === 0 — GLSL forbids
   // zero-length arrays (`uniform int x[0];` fails to compile). Watermask-only
   // tiles (no raster + no vector layers, but a quantized-mesh watermask) still
-  // need to run the shader so the watermask sample reaches attr.r.
+  // need to run the shader so the watermask sample reaches attr.g.
   const slotUniforms =
     numTextures > 0
       ? `
@@ -85,6 +72,8 @@ uniform float uOpacities[${numTextures}];
 uniform sampler2D uTextures[${numTextures}];
 uniform vec2 uLayerUvOffset[${numTextures}];
 uniform vec2 uLayerUvScale[${numTextures}];
+// Row of the slot's layer in the tile's settings texture; -1 without one.
+uniform int uSettingsRows[${numTextures}];
 uniform int uReproject[${numTextures}];
 uniform vec2 uReprojectTerrainLat[${numTextures}];
 // CPU-precomputed per-slot reprojection constants (see mutates.ts):
@@ -103,16 +92,11 @@ ${contributions.globalUniformDecls}
   const sampleProducer =
     contributions.sampleProducer ?? defaultRasterSampleProducer;
 
-  // For each compact slot k, decide texColor and (conditionally) update winning
-  // slot index + per-winner attrs. The absolute slot index is baked in as a
-  // GLSL int constant so the TileMesh main shader's per-slot uniform arrays
-  // remain addressable by `winIdx` (= attr.a decoded). Last-writer-wins: a later
-  // slot's opaque pixel overwrites the winner recorded by earlier slots.
+  // For each compact slot k, decide texColor and (conditionally) record the
+  // slot's settings row. Last-writer-wins: a later slot's pixel overwrites the
+  // winner recorded by earlier slots.
   const slotBlocks = Array.from({ length: numTextures }, (_, k) => {
-    const isVector = k >= rasterCount;
-    const absSlot = isVector ? texturizedSceneIndexFrom + (k - rasterCount) : k;
-    const isTexturizedConst = isVector ? "1.0" : "0.0";
-    const ctx: CompositeSlotContext = { k, absSlot, isVector };
+    const ctx: CompositeSlotContext = { k };
 
     // WebMercator-on-Geographic latitude reprojection. Applies to both raster
     // (imagery) slots and baked-vector slots: a vector layer's render target is
@@ -166,7 +150,7 @@ ${contributions.globalUniformDecls}
     }`;
 
     return `
-${emitSlotMarker(k, absSlot, isVector)}
+${emitSlotMarker(k)}
   if (uShows[${k}] == 1) {
     vec2 texUv${k} = vUv * uLayerUvScale[${k}] + uLayerUvOffset[${k}];
     // 1.0 unless the reproject branch below confines this slot to a sub-rect.
@@ -177,9 +161,8 @@ ${contributions.perSlotPostSample(ctx)}
     float alpha${k} = texColor${k}.a * uOpacities[${k}] * inBounds${k};
     if (alpha${k} > 0.01) {
       compositedColor = mix(compositedColor, vec4(texColor${k}.rgb, 1.0), alpha${k});
-      winningSlot = ${absSlot};
-      isTexturized = ${isTexturizedConst};
-${contributions.perSlotOnWinner(ctx)}
+      settingsRow = uSettingsRows[${k}];
+      covered = 1.0;
     }
   }`;
   }).join("\n");
@@ -202,9 +185,9 @@ ${writesNormal ? "layout(location = 2) out vec4 normalBuffer;" : ""}
 
 void main() {
   vec4 compositedColor = vec4(0.0);
-  int winningSlot = -1;
-  float isWater = 0.0;
-  float isTexturized = 0.0;
+  int settingsRow = -1;
+  float covered = 0.0;
+  float watermask = 0.0;
 
   vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
   float hillshadeOpacity = 0.0; // 0 = no hillshade normal
@@ -221,13 +204,12 @@ ${contributions.postLoop}
 
   colorBuffer = compositedColor;
 
-  // Attr.a packs the winning slot index as (idx+1)/255 — 0 means no winner.
-  // Main shader: int winIdx = int(round(attr.a * 255.0)) - 1.
+  int packedRow = settingsRow + 1;
   attrBuffer = vec4(
-    isWater,
-    isTexturized,
-    0.0,
-    float(winningSlot + 1) / 255.0
+    float(packedRow & 255) / 255.0,
+    watermask,
+    float(packedRow >> 8) / 255.0,
+    covered
   );
 
 ${writesNormal ? "  normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);" : ""}
