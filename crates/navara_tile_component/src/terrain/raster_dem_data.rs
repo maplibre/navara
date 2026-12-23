@@ -212,7 +212,7 @@ impl RasterDEMData {
             .collect();
         // Mercator keeps shapes, so a cell is as tall as it is wide.
         let edge_sag = |(ax, ay): (usize, usize), (bx, by): (usize, usize)| {
-            let (dx, dy) = (ax.abs_diff(bx), ay.abs_diff(by));
+            let (dx, dy) = (ax as i32 - bx as i32, ay as i32 - by as i32);
             sag_per_cell[(ay + by) / 2] * (dx * dx + dy * dy) as FloatType
         };
 
@@ -220,7 +220,9 @@ impl RasterDEMData {
 
         // The relief needs no vertices of its own, and an even grid keeps the
         // tile closer to the globe than the tolerance asks for. Large tiles
-        // need more than the grid.
+        // need more than the grid. The grid cuts some cells along the diagonal
+        // martini does not check, so relief there is within the tolerance only
+        // approximately.
         let grid_cell = (martini_size - 1) as FloatType / PLANE_SEGMENTS as FloatType;
         let grid_sag =
             sag_per_cell.iter().copied().fold(0., FloatType::max) * 2. * grid_cell * grid_cell;

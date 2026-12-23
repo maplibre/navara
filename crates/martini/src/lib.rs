@@ -179,7 +179,9 @@ impl Tile {
                 (get_height(ax as usize, ay as usize) + get_height(bx as usize, by as usize)) / 2.;
             let middle_index = (my * size + mx) as usize;
             let height_error = (interpolated_height - get_height(mx as usize, my as usize)).abs();
-            max_height_error = max_height_error.max(height_error);
+            if height_error > max_height_error {
+                max_height_error = height_error;
+            }
             let middle_error =
                 height_error + edge_sag((ax as usize, ay as usize), (bx as usize, by as usize));
 
