@@ -117,6 +117,7 @@ impl Martini {
 
 pub struct Tile {
     errors: Vec<FloatType>,
+    max_height_error: FloatType,
 }
 
 impl Tile {
@@ -125,12 +126,26 @@ impl Tile {
         F: Fn(usize, usize) -> FloatType,
         S: Fn((usize, usize), (usize, usize)) -> FloatType,
     {
+        let (errors, max_height_error) = Self::compute_errors(martini, get_height, edge_sag);
         Self {
-            errors: Self::compute_errors(martini, get_height, edge_sag),
+            errors,
+            max_height_error,
         }
     }
 
-    fn compute_errors<F, S>(martini: &Martini, get_height: &F, edge_sag: &S) -> Vec<FloatType>
+    /// The largest error the heights alone give, without the edges' sag. A
+    /// mesh that may be off by this much needs no vertices inside the tile for
+    /// the relief.
+    pub fn max_height_error(&self) -> FloatType {
+        self.max_height_error
+    }
+
+    /// The error of each grid position, and [`Tile::max_height_error`].
+    fn compute_errors<F, S>(
+        martini: &Martini,
+        get_height: &F,
+        edge_sag: &S,
+    ) -> (Vec<FloatType>, FloatType)
     where
         F: Fn(usize, usize) -> FloatType,
         S: Fn((usize, usize), (usize, usize)) -> FloatType,
@@ -144,6 +159,7 @@ impl Tile {
         } = martini;
         let size = *size as isize;
         let mut errors: Vec<FloatType> = vec![0.; (size * size) as usize];
+        let mut max_height_error: FloatType = 0.;
 
         // iterate over all possible triangles, starting from the smallest level
         for i in (0..(*num_triangles as usize)).rev() {
@@ -162,8 +178,10 @@ impl Tile {
             let interpolated_height =
                 (get_height(ax as usize, ay as usize) + get_height(bx as usize, by as usize)) / 2.;
             let middle_index = (my * size + mx) as usize;
-            let middle_error = (interpolated_height - get_height(mx as usize, my as usize)).abs()
-                + edge_sag((ax as usize, ay as usize), (bx as usize, by as usize));
+            let height_error = (interpolated_height - get_height(mx as usize, my as usize)).abs();
+            max_height_error = max_height_error.max(height_error);
+            let middle_error =
+                height_error + edge_sag((ax as usize, ay as usize), (bx as usize, by as usize));
 
             errors[middle_index] = errors[middle_index].max(middle_error);
 
@@ -179,7 +197,7 @@ impl Tile {
             }
         }
 
-        errors
+        (errors, max_height_error)
     }
 
     /// Construct a mesh from the computed error.
