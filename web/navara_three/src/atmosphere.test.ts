@@ -1,3 +1,4 @@
+import { Temporal } from "temporal-polyfill";
 import { DataTexture, HalfFloatType, RGBAFormat, type Texture } from "three";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -390,5 +391,52 @@ describe("Atmosphere.ellipsoid", () => {
     expect(ellipsoid.radii.x).toBe(WGS84_A);
     // The instance is kept, so consumers holding it follow the change.
     expect(atmosphere.ellipsoid).toBe(ellipsoid);
+  });
+});
+
+describe("Atmosphere.date", () => {
+  const ZONED = Temporal.ZonedDateTime.from("2026-07-16T10:00[Asia/Tokyo]");
+  const UTC = new Date("2026-07-16T01:00:00Z");
+
+  it.each([
+    ["epoch milliseconds", UTC.getTime()],
+    ["a Temporal.Instant", ZONED.toInstant()],
+    ["a Temporal.ZonedDateTime", ZONED],
+  ])("reads back %s as a Date of the same instant", (_, time) => {
+    const atmosphere = createAtmosphere();
+    atmosphere.date = time;
+    expect(atmosphere.date).toEqual(UTC);
+    expect(createAtmosphere({ date: time }).date).toEqual(UTC);
+  });
+
+  it("keeps the Date it was given", () => {
+    const atmosphere = createAtmosphere();
+    atmosphere.date = UTC;
+    expect(atmosphere.date).toBe(UTC);
+  });
+
+  it("falls back to the default when the option is undefined", () => {
+    expect(new Atmosphere({ date: undefined }).date).toBeInstanceOf(Date);
+  });
+
+  it.each([
+    ["NaN", NaN],
+    ["an invalid Date", new Date(NaN)],
+    ["milliseconds outside the range of a Date", 8.64e15 + 1],
+  ])("throws for %s and keeps the current date", (_, time) => {
+    const atmosphere = createAtmosphere({ date: UTC });
+    expect(() => {
+      atmosphere.date = time;
+    }).toThrow(RangeError);
+    expect(atmosphere.date).toBe(UTC);
+    expect(() => createAtmosphere({ date: time })).toThrow(RangeError);
+  });
+
+  it("rejects a Temporal.PlainDateTime, which names no instant", () => {
+    const atmosphere = createAtmosphere();
+    expect(() => {
+      // @ts-expect-error -- neither a Temporal.Instant nor a ZonedDateTime
+      atmosphere.date = ZONED.toPlainDateTime();
+    }).toThrow(TypeError);
   });
 });

@@ -32,7 +32,8 @@ pub trait TilePayloadDecoder: Send + Sync + 'static {
     /// decompression so it can either decompress + parse inline or hand the raw
     /// bytes + compression to a worker. `rendered_tile` identifies the target
     /// tile entity for asynchronous completion. Returns `None` if the tile
-    /// yields no synchronous geometry.
+    /// yields no synchronous geometry. Only the layers in `only_layers` are
+    /// built, or all of them.
     #[allow(clippy::too_many_arguments)]
     fn decode(
         &self,
@@ -45,6 +46,7 @@ pub trait TilePayloadDecoder: Send + Sync + 'static {
         tile_handle: TileHandle,
         rendered_tile: Entity,
         order: &OrderByDistance,
+        only_layers: Option<&[String]>,
     ) -> Option<Vec<Entity>>;
 
     /// Mirrors [`VectorTileSource::max_feature_height`](navara_vector_tile::VectorTileSource::max_feature_height).

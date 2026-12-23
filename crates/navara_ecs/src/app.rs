@@ -1129,4 +1129,93 @@ mod test {
                 .any(|e| sleeps(&app, *e))
         );
     }
+
+    fn mvt_layer(layer_id: &str, appearance: Appearance) -> navara_layer::LayerDescription {
+        navara_layer::LayerDescription::Mvt(navara_layer::MvtLayer {
+            layer_id: layer_id.to_owned(),
+            source_id: Some("s".to_owned()),
+            source_layers: None,
+            appearances: vec![appearance],
+            crs: None,
+        })
+    }
+
+    /// An app with layer "first" on a vector source, whose root tile is built.
+    /// Returns it with the source's `TileCacheManager`.
+    fn app_with_a_built_vector_tile(first: Appearance) -> (crate::App, bevy_ecs::entity::Entity) {
+        use navara_vector_tile::{RenderedTile, TileCacheManager, VectorTileSourceResources};
+
+        let mut app = crate::App::new();
+        app.resize(1280., 720., 1.);
+        app.add_source(
+            "s",
+            navara_source::Source::VectorTile(navara_source::VectorTileSource {
+                source_id: "s".to_owned(),
+                url: "https://example.com/{z}/{x}/{y}.pbf".to_owned(),
+                min_zoom: 0,
+                max_zoom: 14,
+                overscaled_max_zoom: 14,
+                max_sse: 2.,
+                dynamic_sse_scale: None,
+                crs: None,
+            }),
+        );
+        app.add_layer("first", mvt_layer("first", first));
+        app.link_layer_source("first", "s");
+        app.update(0.);
+        let world = app.app.world_mut();
+        let (quadtree, tc) = world
+            .query::<&VectorTileSourceResources>()
+            .single(world)
+            .map(|r| (r.quadtree, r.tile_cache_manager))
+            .unwrap();
+        let mut qt = world
+            .get_mut::<navara_tile_component::VectorTileQuadtree>(quadtree)
+            .unwrap();
+        qt.qt.initialize_zero(&|(x, y, z)| {
+            navara_tile_component::VectorTile::new(navara_core::TileXYZ { x, y, z }, 0., 0.)
+        });
+        let handle = qt.qt.zero().unwrap().handle();
+        let tile = world
+            .spawn(RenderedTile {
+                tile_handle: handle,
+                feature_ids: Some(vec![]),
+            })
+            .id();
+        world
+            .get_mut::<TileCacheManager>(tc)
+            .unwrap()
+            .rendered_tile_caches
+            .insert(handle, tile);
+        (app, tc)
+    }
+
+    /// A layer added to a vector source in use is asked for on the tiles
+    /// already built, in the frame the layer joins.
+    #[test]
+    fn it_should_ask_for_a_layer_that_joins_a_vector_source_on_its_built_tiles() {
+        let polygon = || Appearance::Polygon(PolygonMaterial::default());
+        let (mut app, tc) = app_with_a_built_vector_tile(polygon());
+        app.add_layer("added", mvt_layer("added", polygon()));
+        app.link_layer_source("added", "s");
+        app.update(0.);
+
+        let world = app.app.world_mut();
+        let requesters = world.query_filtered::<bevy_ecs::entity::Entity, bevy_ecs::query::With<
+            navara_vector_tile::data_requester::VectorTileDataRequesterMarker,
+        >>();
+        let tc = world
+            .get::<navara_vector_tile::TileCacheManager>(tc)
+            .unwrap();
+        let handle = tc.rendered_tile_caches.keys().next().unwrap();
+        let [supplement] = tc.supplements.of(handle) else {
+            panic!("one supplement");
+        };
+        assert_eq!(supplement.layer_ids, ["added"]);
+        assert!(
+            requesters
+                .iter_manual(world)
+                .any(|e| tc.supplements.is_requested_by(handle, e))
+        );
+    }
 }

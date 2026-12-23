@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`generateCompositeFragmentShader snapshots > all features on, mixed raster+vector 1`] = `
+exports[`generateCompositeFragmentShader snapshots > all features off 1`] = `
 "
 precision highp float;
 precision highp int;
@@ -17,6 +17,301 @@ uniform float uOpacities[4];
 uniform sampler2D uTextures[4];
 uniform vec2 uLayerUvOffset[4];
 uniform vec2 uLayerUvScale[4];
+// Row of the slot's layer in the tile's settings texture; -1 without one.
+uniform int uSettingsRows[4];
+uniform int uReproject[4];
+uniform vec2 uReprojectTerrainLat[4];
+// CPU-precomputed per-slot reprojection constants (see mutates.ts):
+//   .xy = (mRs, mDen) — source tile's Mercator band start + span,
+//   .z  = clamp-to-top-edge flag, .w = clamp-to-bottom-edge flag (polar cap).
+uniform vec4 uReprojectMerc[4];
+
+
+
+
+
+
+
+layout(location = 0) out vec4 colorBuffer;
+layout(location = 1) out vec4 attrBuffer;
+layout(location = 2) out vec4 normalBuffer;
+
+void main() {
+  vec4 compositedColor = vec4(0.0);
+  int settingsRow = -1;
+  float covered = 0.0;
+  float watermask = 0.0;
+
+  vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
+  float hillshadeOpacity = 0.0; // 0 = no hillshade normal
+
+  // Shared WebMercator reprojection latitude for this fragment. The terrain lat
+  // range is tile-wide, so mLat is identical across every reprojecting slot —
+  // computed lazily on first use and reused by the rest (see reproject block).
+  float gReprojMLat = 0.0;
+  bool gReprojMLatReady = false;
+
+
+  // ---- compact slot 0 ----
+  if (uShows[0] == 1) {
+    vec2 texUv0 = vUv * uLayerUvScale[0] + uLayerUvOffset[0];
+    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
+    float inBounds0 = 1.0;
+
+    if (uReproject[0] == 1) {
+      // Affine UV is correct in longitude but stretches latitude. Remap this
+      // fragment's latitude through Mercator so it samples the source correctly.
+      //
+      // The only per-fragment transcendental left is mLat: it depends solely on
+      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
+      // identical for every reprojecting slot — computed once and reused. The
+      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
+      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
+      if (!gReprojMLatReady) {
+        float lat = uReprojectTerrainLat[0].x
+          + vUv.y * (uReprojectTerrainLat[0].y - uReprojectTerrainLat[0].x);
+        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
+        gReprojMLatReady = true;
+      }
+      float mRs = uReprojectMerc[0].x;
+      float mDen = uReprojectMerc[0].y;
+      // Only reproject when the source's Mercator span is wide enough to be
+      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
+      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
+      // float32 and produces vertical-stretch noise. There the Mercator correction
+      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
+      if (abs(mDen) > 1e-3) {
+        texUv0.y = (gReprojMLat - mRs) / mDen;
+      }
+      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
+      // terrain reaches ±90°. When this slot is the band-edge source (its
+      // north/south edge sits on the WM limit), clamp the polar overshoot onto
+      // that edge texel so the last available source row stretches across the cap
+      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
+      // the normal drop.
+      if (uReprojectMerc[0].z > 0.5) texUv0.y = min(texUv0.y, 1.0);
+      if (uReprojectMerc[0].w > 0.5) texUv0.y = max(texUv0.y, 0.0);
+      // Confine the slot to the sub-rect it actually covers. With N:M draping each
+      // source tile covers only part of the terrain tile; outside its [0,1] range
+      // the sampler would smear the edge texel across the rest, so drop it there.
+      inBounds0 = step(0.0, texUv0.x) * step(texUv0.x, 1.0)
+                   * step(0.0, texUv0.y) * step(texUv0.y, 1.0);
+    }
+
+    vec4 texColor0 = texture2D(uTextures[0], texUv0) * vec4(uColors[0], 1.0);
+
+    float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
+    if (alpha0 > 0.01) {
+      compositedColor = mix(compositedColor, vec4(texColor0.rgb, 1.0), alpha0);
+      settingsRow = uSettingsRows[0];
+      covered = 1.0;
+    }
+  }
+
+  // ---- compact slot 1 ----
+  if (uShows[1] == 1) {
+    vec2 texUv1 = vUv * uLayerUvScale[1] + uLayerUvOffset[1];
+    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
+    float inBounds1 = 1.0;
+
+    if (uReproject[1] == 1) {
+      // Affine UV is correct in longitude but stretches latitude. Remap this
+      // fragment's latitude through Mercator so it samples the source correctly.
+      //
+      // The only per-fragment transcendental left is mLat: it depends solely on
+      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
+      // identical for every reprojecting slot — computed once and reused. The
+      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
+      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
+      if (!gReprojMLatReady) {
+        float lat = uReprojectTerrainLat[1].x
+          + vUv.y * (uReprojectTerrainLat[1].y - uReprojectTerrainLat[1].x);
+        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
+        gReprojMLatReady = true;
+      }
+      float mRs = uReprojectMerc[1].x;
+      float mDen = uReprojectMerc[1].y;
+      // Only reproject when the source's Mercator span is wide enough to be
+      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
+      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
+      // float32 and produces vertical-stretch noise. There the Mercator correction
+      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
+      if (abs(mDen) > 1e-3) {
+        texUv1.y = (gReprojMLat - mRs) / mDen;
+      }
+      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
+      // terrain reaches ±90°. When this slot is the band-edge source (its
+      // north/south edge sits on the WM limit), clamp the polar overshoot onto
+      // that edge texel so the last available source row stretches across the cap
+      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
+      // the normal drop.
+      if (uReprojectMerc[1].z > 0.5) texUv1.y = min(texUv1.y, 1.0);
+      if (uReprojectMerc[1].w > 0.5) texUv1.y = max(texUv1.y, 0.0);
+      // Confine the slot to the sub-rect it actually covers. With N:M draping each
+      // source tile covers only part of the terrain tile; outside its [0,1] range
+      // the sampler would smear the edge texel across the rest, so drop it there.
+      inBounds1 = step(0.0, texUv1.x) * step(texUv1.x, 1.0)
+                   * step(0.0, texUv1.y) * step(texUv1.y, 1.0);
+    }
+
+    vec4 texColor1 = texture2D(uTextures[1], texUv1) * vec4(uColors[1], 1.0);
+
+    float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
+    if (alpha1 > 0.01) {
+      compositedColor = mix(compositedColor, vec4(texColor1.rgb, 1.0), alpha1);
+      settingsRow = uSettingsRows[1];
+      covered = 1.0;
+    }
+  }
+
+  // ---- compact slot 2 ----
+  if (uShows[2] == 1) {
+    vec2 texUv2 = vUv * uLayerUvScale[2] + uLayerUvOffset[2];
+    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
+    float inBounds2 = 1.0;
+
+    if (uReproject[2] == 1) {
+      // Affine UV is correct in longitude but stretches latitude. Remap this
+      // fragment's latitude through Mercator so it samples the source correctly.
+      //
+      // The only per-fragment transcendental left is mLat: it depends solely on
+      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
+      // identical for every reprojecting slot — computed once and reused. The
+      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
+      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
+      if (!gReprojMLatReady) {
+        float lat = uReprojectTerrainLat[2].x
+          + vUv.y * (uReprojectTerrainLat[2].y - uReprojectTerrainLat[2].x);
+        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
+        gReprojMLatReady = true;
+      }
+      float mRs = uReprojectMerc[2].x;
+      float mDen = uReprojectMerc[2].y;
+      // Only reproject when the source's Mercator span is wide enough to be
+      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
+      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
+      // float32 and produces vertical-stretch noise. There the Mercator correction
+      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
+      if (abs(mDen) > 1e-3) {
+        texUv2.y = (gReprojMLat - mRs) / mDen;
+      }
+      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
+      // terrain reaches ±90°. When this slot is the band-edge source (its
+      // north/south edge sits on the WM limit), clamp the polar overshoot onto
+      // that edge texel so the last available source row stretches across the cap
+      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
+      // the normal drop.
+      if (uReprojectMerc[2].z > 0.5) texUv2.y = min(texUv2.y, 1.0);
+      if (uReprojectMerc[2].w > 0.5) texUv2.y = max(texUv2.y, 0.0);
+      // Confine the slot to the sub-rect it actually covers. With N:M draping each
+      // source tile covers only part of the terrain tile; outside its [0,1] range
+      // the sampler would smear the edge texel across the rest, so drop it there.
+      inBounds2 = step(0.0, texUv2.x) * step(texUv2.x, 1.0)
+                   * step(0.0, texUv2.y) * step(texUv2.y, 1.0);
+    }
+
+    vec4 texColor2 = texture2D(uTextures[2], texUv2) * vec4(uColors[2], 1.0);
+
+    float alpha2 = texColor2.a * uOpacities[2] * inBounds2;
+    if (alpha2 > 0.01) {
+      compositedColor = mix(compositedColor, vec4(texColor2.rgb, 1.0), alpha2);
+      settingsRow = uSettingsRows[2];
+      covered = 1.0;
+    }
+  }
+
+  // ---- compact slot 3 ----
+  if (uShows[3] == 1) {
+    vec2 texUv3 = vUv * uLayerUvScale[3] + uLayerUvOffset[3];
+    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
+    float inBounds3 = 1.0;
+
+    if (uReproject[3] == 1) {
+      // Affine UV is correct in longitude but stretches latitude. Remap this
+      // fragment's latitude through Mercator so it samples the source correctly.
+      //
+      // The only per-fragment transcendental left is mLat: it depends solely on
+      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
+      // identical for every reprojecting slot — computed once and reused. The
+      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
+      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
+      if (!gReprojMLatReady) {
+        float lat = uReprojectTerrainLat[3].x
+          + vUv.y * (uReprojectTerrainLat[3].y - uReprojectTerrainLat[3].x);
+        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
+        gReprojMLatReady = true;
+      }
+      float mRs = uReprojectMerc[3].x;
+      float mDen = uReprojectMerc[3].y;
+      // Only reproject when the source's Mercator span is wide enough to be
+      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
+      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
+      // float32 and produces vertical-stretch noise. There the Mercator correction
+      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
+      if (abs(mDen) > 1e-3) {
+        texUv3.y = (gReprojMLat - mRs) / mDen;
+      }
+      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
+      // terrain reaches ±90°. When this slot is the band-edge source (its
+      // north/south edge sits on the WM limit), clamp the polar overshoot onto
+      // that edge texel so the last available source row stretches across the cap
+      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
+      // the normal drop.
+      if (uReprojectMerc[3].z > 0.5) texUv3.y = min(texUv3.y, 1.0);
+      if (uReprojectMerc[3].w > 0.5) texUv3.y = max(texUv3.y, 0.0);
+      // Confine the slot to the sub-rect it actually covers. With N:M draping each
+      // source tile covers only part of the terrain tile; outside its [0,1] range
+      // the sampler would smear the edge texel across the rest, so drop it there.
+      inBounds3 = step(0.0, texUv3.x) * step(texUv3.x, 1.0)
+                   * step(0.0, texUv3.y) * step(texUv3.y, 1.0);
+    }
+
+    vec4 texColor3 = texture2D(uTextures[3], texUv3) * vec4(uColors[3], 1.0);
+
+    float alpha3 = texColor3.a * uOpacities[3] * inBounds3;
+    if (alpha3 > 0.01) {
+      compositedColor = mix(compositedColor, vec4(texColor3.rgb, 1.0), alpha3);
+      settingsRow = uSettingsRows[3];
+      covered = 1.0;
+    }
+  }
+
+
+
+  colorBuffer = compositedColor;
+
+  int packedRow = settingsRow + 1;
+  attrBuffer = vec4(
+    float(packedRow & 255) / 255.0,
+    watermask,
+    float(packedRow >> 8) / 255.0,
+    covered
+  );
+
+  normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);
+}
+"
+`;
+
+exports[`generateCompositeFragmentShader snapshots > all features on 1`] = `
+"
+precision highp float;
+precision highp int;
+
+#include <common>
+
+varying vec2 vUv;
+
+
+
+uniform int uShows[4];
+uniform vec3 uColors[4];
+uniform float uOpacities[4];
+uniform sampler2D uTextures[4];
+uniform vec2 uLayerUvOffset[4];
+uniform vec2 uLayerUvScale[4];
+// Row of the slot's layer in the tile's settings texture; -1 without one.
+uniform int uSettingsRows[4];
 uniform int uReproject[4];
 uniform vec2 uReprojectTerrainLat[4];
 // CPU-precomputed per-slot reprojection constants (see mutates.ts):
@@ -30,7 +325,6 @@ uniform vec4 uElevationHeatmapParams[4];
 uniform vec4 uElevationRangeAndRamp[4];
 uniform vec4 uElevationRGBScalersAndBoundaries[4];  // (r, g, b, boundary)
 uniform vec4 uElevationDecoderOffsets[4];  // (minOffset, maxOffset, epsilon, offset)
-uniform bool uWaters[4];
 
 
 uniform sampler2D uWatermask;
@@ -306,9 +600,9 @@ layout(location = 2) out vec4 normalBuffer;
 
 void main() {
   vec4 compositedColor = vec4(0.0);
-  int winningSlot = -1;
-  float isWater = 0.0;
-  float isTexturized = 0.0;
+  int settingsRow = -1;
+  float covered = 0.0;
+  float watermask = 0.0;
 
   vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
   float hillshadeOpacity = 0.0; // 0 = no hillshade normal
@@ -320,7 +614,7 @@ void main() {
   bool gReprojMLatReady = false;
 
 
-  // ---- compact slot 0 (absolute slot 0, raster) ----
+  // ---- compact slot 0 ----
   if (uShows[0] == 1) {
     vec2 texUv0 = vUv * uLayerUvScale[0] + uLayerUvOffset[0];
     // 1.0 unless the reproject branch below confines this slot to a sub-rect.
@@ -405,14 +699,12 @@ void main() {
     float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
     if (alpha0 > 0.01) {
       compositedColor = mix(compositedColor, vec4(texColor0.rgb, 1.0), alpha0);
-      winningSlot = 0;
-      isTexturized = 0.0;
-
-      isWater = uWaters[0] ? 1.0 : 0.0;
+      settingsRow = uSettingsRows[0];
+      covered = 1.0;
     }
   }
 
-  // ---- compact slot 1 (absolute slot 1, raster) ----
+  // ---- compact slot 1 ----
   if (uShows[1] == 1) {
     vec2 texUv1 = vUv * uLayerUvScale[1] + uLayerUvOffset[1];
     // 1.0 unless the reproject branch below confines this slot to a sub-rect.
@@ -497,14 +789,12 @@ void main() {
     float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
     if (alpha1 > 0.01) {
       compositedColor = mix(compositedColor, vec4(texColor1.rgb, 1.0), alpha1);
-      winningSlot = 1;
-      isTexturized = 0.0;
-
-      isWater = uWaters[1] ? 1.0 : 0.0;
+      settingsRow = uSettingsRows[1];
+      covered = 1.0;
     }
   }
 
-  // ---- compact slot 2 (absolute slot 2, vector) ----
+  // ---- compact slot 2 ----
   if (uShows[2] == 1) {
     vec2 texUv2 = vUv * uLayerUvScale[2] + uLayerUvOffset[2];
     // 1.0 unless the reproject branch below confines this slot to a sub-rect.
@@ -589,14 +879,12 @@ void main() {
     float alpha2 = texColor2.a * uOpacities[2] * inBounds2;
     if (alpha2 > 0.01) {
       compositedColor = mix(compositedColor, vec4(texColor2.rgb, 1.0), alpha2);
-      winningSlot = 2;
-      isTexturized = 1.0;
-
-      isWater = uWaters[2] ? 1.0 : 0.0;
+      settingsRow = uSettingsRows[2];
+      covered = 1.0;
     }
   }
 
-  // ---- compact slot 3 (absolute slot 3, vector) ----
+  // ---- compact slot 3 ----
   if (uShows[3] == 1) {
     vec2 texUv3 = vUv * uLayerUvScale[3] + uLayerUvOffset[3];
     // 1.0 unless the reproject branch below confines this slot to a sub-rect.
@@ -681,10 +969,8 @@ void main() {
     float alpha3 = texColor3.a * uOpacities[3] * inBounds3;
     if (alpha3 > 0.01) {
       compositedColor = mix(compositedColor, vec4(texColor3.rgb, 1.0), alpha3);
-      winningSlot = 3;
-      isTexturized = 1.0;
-
-      isWater = uWaters[3] ? 1.0 : 0.0;
+      settingsRow = uSettingsRows[3];
+      covered = 1.0;
     }
   }
 
@@ -733,20 +1019,18 @@ void main() {
     }
   }
 
-  // Quantized-mesh watermask: 0 = land, 255 = water (per spec). Takes priority
-  // over per-slot uWaters — even if no winning slot flagged water, watermask
-  // can still mark this pixel as water. Threshold at 0.5 (byte > 127).
-  isWater = max(isWater, step(0.5, nvrWatermaskBSpline(vUv)));
+  // Quantized-mesh watermask: 0 = land, 255 = water (per spec). Threshold at
+  // 0.5 (byte > 127).
+  watermask = step(0.5, nvrWatermaskBSpline(vUv));
 
   colorBuffer = compositedColor;
 
-  // Attr.a packs the winning slot index as (idx+1)/255 — 0 means no winner.
-  // Main shader: int winIdx = int(round(attr.a * 255.0)) - 1.
+  int packedRow = settingsRow + 1;
   attrBuffer = vec4(
-    isWater,
-    isTexturized,
-    0.0,
-    float(winningSlot + 1) / 255.0
+    float(packedRow & 255) / 255.0,
+    watermask,
+    float(packedRow >> 8) / 255.0,
+    covered
   );
 
   normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);
@@ -771,6 +1055,8 @@ uniform float uOpacities[2];
 uniform sampler2D uTextures[2];
 uniform vec2 uLayerUvOffset[2];
 uniform vec2 uLayerUvScale[2];
+// Row of the slot's layer in the tile's settings texture; -1 without one.
+uniform int uSettingsRows[2];
 uniform int uReproject[2];
 uniform vec2 uReprojectTerrainLat[2];
 // CPU-precomputed per-slot reprojection constants (see mutates.ts):
@@ -1033,9 +1319,9 @@ layout(location = 2) out vec4 normalBuffer;
 
 void main() {
   vec4 compositedColor = vec4(0.0);
-  int winningSlot = -1;
-  float isWater = 0.0;
-  float isTexturized = 0.0;
+  int settingsRow = -1;
+  float covered = 0.0;
+  float watermask = 0.0;
 
   vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
   float hillshadeOpacity = 0.0; // 0 = no hillshade normal
@@ -1047,7 +1333,7 @@ void main() {
   bool gReprojMLatReady = false;
 
 
-  // ---- compact slot 0 (absolute slot 0, raster) ----
+  // ---- compact slot 0 ----
   if (uShows[0] == 1) {
     vec2 texUv0 = vUv * uLayerUvScale[0] + uLayerUvOffset[0];
     // 1.0 unless the reproject branch below confines this slot to a sub-rect.
@@ -1129,13 +1415,12 @@ void main() {
     float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
     if (alpha0 > 0.01) {
       compositedColor = mix(compositedColor, vec4(texColor0.rgb, 1.0), alpha0);
-      winningSlot = 0;
-      isTexturized = 0.0;
-
+      settingsRow = uSettingsRows[0];
+      covered = 1.0;
     }
   }
 
-  // ---- compact slot 1 (absolute slot 1, raster) ----
+  // ---- compact slot 1 ----
   if (uShows[1] == 1) {
     vec2 texUv1 = vUv * uLayerUvScale[1] + uLayerUvOffset[1];
     // 1.0 unless the reproject branch below confines this slot to a sub-rect.
@@ -1217,9 +1502,8 @@ void main() {
     float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
     if (alpha1 > 0.01) {
       compositedColor = mix(compositedColor, vec4(texColor1.rgb, 1.0), alpha1);
-      winningSlot = 1;
-      isTexturized = 0.0;
-
+      settingsRow = uSettingsRows[1];
+      covered = 1.0;
     }
   }
 
@@ -1227,13 +1511,12 @@ void main() {
 
   colorBuffer = compositedColor;
 
-  // Attr.a packs the winning slot index as (idx+1)/255 — 0 means no winner.
-  // Main shader: int winIdx = int(round(attr.a * 255.0)) - 1.
+  int packedRow = settingsRow + 1;
   attrBuffer = vec4(
-    isWater,
-    isTexturized,
-    0.0,
-    float(winningSlot + 1) / 255.0
+    float(packedRow & 255) / 255.0,
+    watermask,
+    float(packedRow >> 8) / 255.0,
+    covered
   );
 
   normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);
@@ -1258,6 +1541,8 @@ uniform float uOpacities[2];
 uniform sampler2D uTextures[2];
 uniform vec2 uLayerUvOffset[2];
 uniform vec2 uLayerUvScale[2];
+// Row of the slot's layer in the tile's settings texture; -1 without one.
+uniform int uSettingsRows[2];
 uniform int uReproject[2];
 uniform vec2 uReprojectTerrainLat[2];
 // CPU-precomputed per-slot reprojection constants (see mutates.ts):
@@ -1277,9 +1562,9 @@ layout(location = 2) out vec4 normalBuffer;
 
 void main() {
   vec4 compositedColor = vec4(0.0);
-  int winningSlot = -1;
-  float isWater = 0.0;
-  float isTexturized = 0.0;
+  int settingsRow = -1;
+  float covered = 0.0;
+  float watermask = 0.0;
 
   vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
   float hillshadeOpacity = 0.0; // 0 = no hillshade normal
@@ -1291,7 +1576,7 @@ void main() {
   bool gReprojMLatReady = false;
 
 
-  // ---- compact slot 0 (absolute slot 0, raster) ----
+  // ---- compact slot 0 ----
   if (uShows[0] == 1) {
     vec2 texUv0 = vUv * uLayerUvScale[0] + uLayerUvOffset[0];
     // 1.0 unless the reproject branch below confines this slot to a sub-rect.
@@ -1345,13 +1630,12 @@ void main() {
     float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
     if (alpha0 > 0.01) {
       compositedColor = mix(compositedColor, vec4(texColor0.rgb, 1.0), alpha0);
-      winningSlot = 0;
-      isTexturized = 0.0;
-
+      settingsRow = uSettingsRows[0];
+      covered = 1.0;
     }
   }
 
-  // ---- compact slot 1 (absolute slot 1, raster) ----
+  // ---- compact slot 1 ----
   if (uShows[1] == 1) {
     vec2 texUv1 = vUv * uLayerUvScale[1] + uLayerUvOffset[1];
     // 1.0 unless the reproject branch below confines this slot to a sub-rect.
@@ -1405,9 +1689,8 @@ void main() {
     float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
     if (alpha1 > 0.01) {
       compositedColor = mix(compositedColor, vec4(texColor1.rgb, 1.0), alpha1);
-      winningSlot = 1;
-      isTexturized = 0.0;
-
+      settingsRow = uSettingsRows[1];
+      covered = 1.0;
     }
   }
 
@@ -1436,1153 +1719,12 @@ void main() {
 
   colorBuffer = compositedColor;
 
-  // Attr.a packs the winning slot index as (idx+1)/255 — 0 means no winner.
-  // Main shader: int winIdx = int(round(attr.a * 255.0)) - 1.
+  int packedRow = settingsRow + 1;
   attrBuffer = vec4(
-    isWater,
-    isTexturized,
-    0.0,
-    float(winningSlot + 1) / 255.0
-  );
-
-  normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);
-}
-"
-`;
-
-exports[`generateCompositeFragmentShader snapshots > raster+single vector, boundary 24 1`] = `
-"
-precision highp float;
-precision highp int;
-
-#include <common>
-
-varying vec2 vUv;
-
-
-
-uniform int uShows[3];
-uniform vec3 uColors[3];
-uniform float uOpacities[3];
-uniform sampler2D uTextures[3];
-uniform vec2 uLayerUvOffset[3];
-uniform vec2 uLayerUvScale[3];
-uniform int uReproject[3];
-uniform vec2 uReprojectTerrainLat[3];
-// CPU-precomputed per-slot reprojection constants (see mutates.ts):
-//   .xy = (mRs, mDen) — source tile's Mercator band start + span,
-//   .z  = clamp-to-top-edge flag, .w = clamp-to-bottom-edge flag (polar cap).
-uniform vec4 uReprojectMerc[3];
-
-
-
-
-
-
-
-layout(location = 0) out vec4 colorBuffer;
-layout(location = 1) out vec4 attrBuffer;
-layout(location = 2) out vec4 normalBuffer;
-
-void main() {
-  vec4 compositedColor = vec4(0.0);
-  int winningSlot = -1;
-  float isWater = 0.0;
-  float isTexturized = 0.0;
-
-  vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
-  float hillshadeOpacity = 0.0; // 0 = no hillshade normal
-
-  // Shared WebMercator reprojection latitude for this fragment. The terrain lat
-  // range is tile-wide, so mLat is identical across every reprojecting slot —
-  // computed lazily on first use and reused by the rest (see reproject block).
-  float gReprojMLat = 0.0;
-  bool gReprojMLatReady = false;
-
-
-  // ---- compact slot 0 (absolute slot 0, raster) ----
-  if (uShows[0] == 1) {
-    vec2 texUv0 = vUv * uLayerUvScale[0] + uLayerUvOffset[0];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds0 = 1.0;
-
-    if (uReproject[0] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[0].x
-          + vUv.y * (uReprojectTerrainLat[0].y - uReprojectTerrainLat[0].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[0].x;
-      float mDen = uReprojectMerc[0].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv0.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[0].z > 0.5) texUv0.y = min(texUv0.y, 1.0);
-      if (uReprojectMerc[0].w > 0.5) texUv0.y = max(texUv0.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds0 = step(0.0, texUv0.x) * step(texUv0.x, 1.0)
-                   * step(0.0, texUv0.y) * step(texUv0.y, 1.0);
-    }
-
-    vec4 texColor0 = texture2D(uTextures[0], texUv0) * vec4(uColors[0], 1.0);
-
-    float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
-    if (alpha0 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor0.rgb, 1.0), alpha0);
-      winningSlot = 0;
-      isTexturized = 0.0;
-
-    }
-  }
-
-  // ---- compact slot 1 (absolute slot 1, raster) ----
-  if (uShows[1] == 1) {
-    vec2 texUv1 = vUv * uLayerUvScale[1] + uLayerUvOffset[1];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds1 = 1.0;
-
-    if (uReproject[1] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[1].x
-          + vUv.y * (uReprojectTerrainLat[1].y - uReprojectTerrainLat[1].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[1].x;
-      float mDen = uReprojectMerc[1].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv1.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[1].z > 0.5) texUv1.y = min(texUv1.y, 1.0);
-      if (uReprojectMerc[1].w > 0.5) texUv1.y = max(texUv1.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds1 = step(0.0, texUv1.x) * step(texUv1.x, 1.0)
-                   * step(0.0, texUv1.y) * step(texUv1.y, 1.0);
-    }
-
-    vec4 texColor1 = texture2D(uTextures[1], texUv1) * vec4(uColors[1], 1.0);
-
-    float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
-    if (alpha1 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor1.rgb, 1.0), alpha1);
-      winningSlot = 1;
-      isTexturized = 0.0;
-
-    }
-  }
-
-  // ---- compact slot 2 (absolute slot 24, vector) ----
-  if (uShows[2] == 1) {
-    vec2 texUv2 = vUv * uLayerUvScale[2] + uLayerUvOffset[2];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds2 = 1.0;
-
-    if (uReproject[2] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[2].x
-          + vUv.y * (uReprojectTerrainLat[2].y - uReprojectTerrainLat[2].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[2].x;
-      float mDen = uReprojectMerc[2].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv2.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[2].z > 0.5) texUv2.y = min(texUv2.y, 1.0);
-      if (uReprojectMerc[2].w > 0.5) texUv2.y = max(texUv2.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds2 = step(0.0, texUv2.x) * step(texUv2.x, 1.0)
-                   * step(0.0, texUv2.y) * step(texUv2.y, 1.0);
-    }
-
-    vec4 texColor2 = texture2D(uTextures[2], texUv2) * vec4(uColors[2], 1.0);
-
-    float alpha2 = texColor2.a * uOpacities[2] * inBounds2;
-    if (alpha2 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor2.rgb, 1.0), alpha2);
-      winningSlot = 24;
-      isTexturized = 1.0;
-
-    }
-  }
-
-
-
-  colorBuffer = compositedColor;
-
-  // Attr.a packs the winning slot index as (idx+1)/255 — 0 means no winner.
-  // Main shader: int winIdx = int(round(attr.a * 255.0)) - 1.
-  attrBuffer = vec4(
-    isWater,
-    isTexturized,
-    0.0,
-    float(winningSlot + 1) / 255.0
-  );
-
-  normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);
-}
-"
-`;
-
-exports[`generateCompositeFragmentShader snapshots > raster+vector, all features off 1`] = `
-"
-precision highp float;
-precision highp int;
-
-#include <common>
-
-varying vec2 vUv;
-
-
-
-uniform int uShows[4];
-uniform vec3 uColors[4];
-uniform float uOpacities[4];
-uniform sampler2D uTextures[4];
-uniform vec2 uLayerUvOffset[4];
-uniform vec2 uLayerUvScale[4];
-uniform int uReproject[4];
-uniform vec2 uReprojectTerrainLat[4];
-// CPU-precomputed per-slot reprojection constants (see mutates.ts):
-//   .xy = (mRs, mDen) — source tile's Mercator band start + span,
-//   .z  = clamp-to-top-edge flag, .w = clamp-to-bottom-edge flag (polar cap).
-uniform vec4 uReprojectMerc[4];
-
-
-
-
-
-
-
-layout(location = 0) out vec4 colorBuffer;
-layout(location = 1) out vec4 attrBuffer;
-layout(location = 2) out vec4 normalBuffer;
-
-void main() {
-  vec4 compositedColor = vec4(0.0);
-  int winningSlot = -1;
-  float isWater = 0.0;
-  float isTexturized = 0.0;
-
-  vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
-  float hillshadeOpacity = 0.0; // 0 = no hillshade normal
-
-  // Shared WebMercator reprojection latitude for this fragment. The terrain lat
-  // range is tile-wide, so mLat is identical across every reprojecting slot —
-  // computed lazily on first use and reused by the rest (see reproject block).
-  float gReprojMLat = 0.0;
-  bool gReprojMLatReady = false;
-
-
-  // ---- compact slot 0 (absolute slot 0, raster) ----
-  if (uShows[0] == 1) {
-    vec2 texUv0 = vUv * uLayerUvScale[0] + uLayerUvOffset[0];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds0 = 1.0;
-
-    if (uReproject[0] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[0].x
-          + vUv.y * (uReprojectTerrainLat[0].y - uReprojectTerrainLat[0].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[0].x;
-      float mDen = uReprojectMerc[0].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv0.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[0].z > 0.5) texUv0.y = min(texUv0.y, 1.0);
-      if (uReprojectMerc[0].w > 0.5) texUv0.y = max(texUv0.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds0 = step(0.0, texUv0.x) * step(texUv0.x, 1.0)
-                   * step(0.0, texUv0.y) * step(texUv0.y, 1.0);
-    }
-
-    vec4 texColor0 = texture2D(uTextures[0], texUv0) * vec4(uColors[0], 1.0);
-
-    float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
-    if (alpha0 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor0.rgb, 1.0), alpha0);
-      winningSlot = 0;
-      isTexturized = 0.0;
-
-    }
-  }
-
-  // ---- compact slot 1 (absolute slot 1, raster) ----
-  if (uShows[1] == 1) {
-    vec2 texUv1 = vUv * uLayerUvScale[1] + uLayerUvOffset[1];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds1 = 1.0;
-
-    if (uReproject[1] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[1].x
-          + vUv.y * (uReprojectTerrainLat[1].y - uReprojectTerrainLat[1].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[1].x;
-      float mDen = uReprojectMerc[1].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv1.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[1].z > 0.5) texUv1.y = min(texUv1.y, 1.0);
-      if (uReprojectMerc[1].w > 0.5) texUv1.y = max(texUv1.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds1 = step(0.0, texUv1.x) * step(texUv1.x, 1.0)
-                   * step(0.0, texUv1.y) * step(texUv1.y, 1.0);
-    }
-
-    vec4 texColor1 = texture2D(uTextures[1], texUv1) * vec4(uColors[1], 1.0);
-
-    float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
-    if (alpha1 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor1.rgb, 1.0), alpha1);
-      winningSlot = 1;
-      isTexturized = 0.0;
-
-    }
-  }
-
-  // ---- compact slot 2 (absolute slot 2, vector) ----
-  if (uShows[2] == 1) {
-    vec2 texUv2 = vUv * uLayerUvScale[2] + uLayerUvOffset[2];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds2 = 1.0;
-
-    if (uReproject[2] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[2].x
-          + vUv.y * (uReprojectTerrainLat[2].y - uReprojectTerrainLat[2].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[2].x;
-      float mDen = uReprojectMerc[2].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv2.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[2].z > 0.5) texUv2.y = min(texUv2.y, 1.0);
-      if (uReprojectMerc[2].w > 0.5) texUv2.y = max(texUv2.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds2 = step(0.0, texUv2.x) * step(texUv2.x, 1.0)
-                   * step(0.0, texUv2.y) * step(texUv2.y, 1.0);
-    }
-
-    vec4 texColor2 = texture2D(uTextures[2], texUv2) * vec4(uColors[2], 1.0);
-
-    float alpha2 = texColor2.a * uOpacities[2] * inBounds2;
-    if (alpha2 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor2.rgb, 1.0), alpha2);
-      winningSlot = 2;
-      isTexturized = 1.0;
-
-    }
-  }
-
-  // ---- compact slot 3 (absolute slot 3, vector) ----
-  if (uShows[3] == 1) {
-    vec2 texUv3 = vUv * uLayerUvScale[3] + uLayerUvOffset[3];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds3 = 1.0;
-
-    if (uReproject[3] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[3].x
-          + vUv.y * (uReprojectTerrainLat[3].y - uReprojectTerrainLat[3].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[3].x;
-      float mDen = uReprojectMerc[3].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv3.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[3].z > 0.5) texUv3.y = min(texUv3.y, 1.0);
-      if (uReprojectMerc[3].w > 0.5) texUv3.y = max(texUv3.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds3 = step(0.0, texUv3.x) * step(texUv3.x, 1.0)
-                   * step(0.0, texUv3.y) * step(texUv3.y, 1.0);
-    }
-
-    vec4 texColor3 = texture2D(uTextures[3], texUv3) * vec4(uColors[3], 1.0);
-
-    float alpha3 = texColor3.a * uOpacities[3] * inBounds3;
-    if (alpha3 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor3.rgb, 1.0), alpha3);
-      winningSlot = 3;
-      isTexturized = 1.0;
-
-    }
-  }
-
-
-
-  colorBuffer = compositedColor;
-
-  // Attr.a packs the winning slot index as (idx+1)/255 — 0 means no winner.
-  // Main shader: int winIdx = int(round(attr.a * 255.0)) - 1.
-  attrBuffer = vec4(
-    isWater,
-    isTexturized,
-    0.0,
-    float(winningSlot + 1) / 255.0
-  );
-
-  normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);
-}
-"
-`;
-
-exports[`generateCompositeFragmentShader snapshots > single raster+2 vector, boundary 24 1`] = `
-"
-precision highp float;
-precision highp int;
-
-#include <common>
-
-varying vec2 vUv;
-
-
-
-uniform int uShows[3];
-uniform vec3 uColors[3];
-uniform float uOpacities[3];
-uniform sampler2D uTextures[3];
-uniform vec2 uLayerUvOffset[3];
-uniform vec2 uLayerUvScale[3];
-uniform int uReproject[3];
-uniform vec2 uReprojectTerrainLat[3];
-// CPU-precomputed per-slot reprojection constants (see mutates.ts):
-//   .xy = (mRs, mDen) — source tile's Mercator band start + span,
-//   .z  = clamp-to-top-edge flag, .w = clamp-to-bottom-edge flag (polar cap).
-uniform vec4 uReprojectMerc[3];
-
-
-
-
-
-
-
-layout(location = 0) out vec4 colorBuffer;
-layout(location = 1) out vec4 attrBuffer;
-layout(location = 2) out vec4 normalBuffer;
-
-void main() {
-  vec4 compositedColor = vec4(0.0);
-  int winningSlot = -1;
-  float isWater = 0.0;
-  float isTexturized = 0.0;
-
-  vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
-  float hillshadeOpacity = 0.0; // 0 = no hillshade normal
-
-  // Shared WebMercator reprojection latitude for this fragment. The terrain lat
-  // range is tile-wide, so mLat is identical across every reprojecting slot —
-  // computed lazily on first use and reused by the rest (see reproject block).
-  float gReprojMLat = 0.0;
-  bool gReprojMLatReady = false;
-
-
-  // ---- compact slot 0 (absolute slot 0, raster) ----
-  if (uShows[0] == 1) {
-    vec2 texUv0 = vUv * uLayerUvScale[0] + uLayerUvOffset[0];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds0 = 1.0;
-
-    if (uReproject[0] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[0].x
-          + vUv.y * (uReprojectTerrainLat[0].y - uReprojectTerrainLat[0].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[0].x;
-      float mDen = uReprojectMerc[0].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv0.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[0].z > 0.5) texUv0.y = min(texUv0.y, 1.0);
-      if (uReprojectMerc[0].w > 0.5) texUv0.y = max(texUv0.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds0 = step(0.0, texUv0.x) * step(texUv0.x, 1.0)
-                   * step(0.0, texUv0.y) * step(texUv0.y, 1.0);
-    }
-
-    vec4 texColor0 = texture2D(uTextures[0], texUv0) * vec4(uColors[0], 1.0);
-
-    float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
-    if (alpha0 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor0.rgb, 1.0), alpha0);
-      winningSlot = 0;
-      isTexturized = 0.0;
-
-    }
-  }
-
-  // ---- compact slot 1 (absolute slot 24, vector) ----
-  if (uShows[1] == 1) {
-    vec2 texUv1 = vUv * uLayerUvScale[1] + uLayerUvOffset[1];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds1 = 1.0;
-
-    if (uReproject[1] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[1].x
-          + vUv.y * (uReprojectTerrainLat[1].y - uReprojectTerrainLat[1].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[1].x;
-      float mDen = uReprojectMerc[1].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv1.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[1].z > 0.5) texUv1.y = min(texUv1.y, 1.0);
-      if (uReprojectMerc[1].w > 0.5) texUv1.y = max(texUv1.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds1 = step(0.0, texUv1.x) * step(texUv1.x, 1.0)
-                   * step(0.0, texUv1.y) * step(texUv1.y, 1.0);
-    }
-
-    vec4 texColor1 = texture2D(uTextures[1], texUv1) * vec4(uColors[1], 1.0);
-
-    float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
-    if (alpha1 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor1.rgb, 1.0), alpha1);
-      winningSlot = 24;
-      isTexturized = 1.0;
-
-    }
-  }
-
-  // ---- compact slot 2 (absolute slot 25, vector) ----
-  if (uShows[2] == 1) {
-    vec2 texUv2 = vUv * uLayerUvScale[2] + uLayerUvOffset[2];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds2 = 1.0;
-
-    if (uReproject[2] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[2].x
-          + vUv.y * (uReprojectTerrainLat[2].y - uReprojectTerrainLat[2].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[2].x;
-      float mDen = uReprojectMerc[2].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv2.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[2].z > 0.5) texUv2.y = min(texUv2.y, 1.0);
-      if (uReprojectMerc[2].w > 0.5) texUv2.y = max(texUv2.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds2 = step(0.0, texUv2.x) * step(texUv2.x, 1.0)
-                   * step(0.0, texUv2.y) * step(texUv2.y, 1.0);
-    }
-
-    vec4 texColor2 = texture2D(uTextures[2], texUv2) * vec4(uColors[2], 1.0);
-
-    float alpha2 = texColor2.a * uOpacities[2] * inBounds2;
-    if (alpha2 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor2.rgb, 1.0), alpha2);
-      winningSlot = 25;
-      isTexturized = 1.0;
-
-    }
-  }
-
-
-
-  colorBuffer = compositedColor;
-
-  // Attr.a packs the winning slot index as (idx+1)/255 — 0 means no winner.
-  // Main shader: int winIdx = int(round(attr.a * 255.0)) - 1.
-  attrBuffer = vec4(
-    isWater,
-    isTexturized,
-    0.0,
-    float(winningSlot + 1) / 255.0
-  );
-
-  normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);
-}
-"
-`;
-
-exports[`generateCompositeFragmentShader snapshots > vector-only (rasterCount 0) 1`] = `
-"
-precision highp float;
-precision highp int;
-
-#include <common>
-
-varying vec2 vUv;
-
-
-
-uniform int uShows[2];
-uniform vec3 uColors[2];
-uniform float uOpacities[2];
-uniform sampler2D uTextures[2];
-uniform vec2 uLayerUvOffset[2];
-uniform vec2 uLayerUvScale[2];
-uniform int uReproject[2];
-uniform vec2 uReprojectTerrainLat[2];
-// CPU-precomputed per-slot reprojection constants (see mutates.ts):
-//   .xy = (mRs, mDen) — source tile's Mercator band start + span,
-//   .z  = clamp-to-top-edge flag, .w = clamp-to-bottom-edge flag (polar cap).
-uniform vec4 uReprojectMerc[2];
-
-
-
-
-
-
-
-layout(location = 0) out vec4 colorBuffer;
-layout(location = 1) out vec4 attrBuffer;
-layout(location = 2) out vec4 normalBuffer;
-
-void main() {
-  vec4 compositedColor = vec4(0.0);
-  int winningSlot = -1;
-  float isWater = 0.0;
-  float isTexturized = 0.0;
-
-  vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
-  float hillshadeOpacity = 0.0; // 0 = no hillshade normal
-
-  // Shared WebMercator reprojection latitude for this fragment. The terrain lat
-  // range is tile-wide, so mLat is identical across every reprojecting slot —
-  // computed lazily on first use and reused by the rest (see reproject block).
-  float gReprojMLat = 0.0;
-  bool gReprojMLatReady = false;
-
-
-  // ---- compact slot 0 (absolute slot 24, vector) ----
-  if (uShows[0] == 1) {
-    vec2 texUv0 = vUv * uLayerUvScale[0] + uLayerUvOffset[0];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds0 = 1.0;
-
-    if (uReproject[0] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[0].x
-          + vUv.y * (uReprojectTerrainLat[0].y - uReprojectTerrainLat[0].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[0].x;
-      float mDen = uReprojectMerc[0].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv0.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[0].z > 0.5) texUv0.y = min(texUv0.y, 1.0);
-      if (uReprojectMerc[0].w > 0.5) texUv0.y = max(texUv0.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds0 = step(0.0, texUv0.x) * step(texUv0.x, 1.0)
-                   * step(0.0, texUv0.y) * step(texUv0.y, 1.0);
-    }
-
-    vec4 texColor0 = texture2D(uTextures[0], texUv0) * vec4(uColors[0], 1.0);
-
-    float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
-    if (alpha0 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor0.rgb, 1.0), alpha0);
-      winningSlot = 24;
-      isTexturized = 1.0;
-
-    }
-  }
-
-  // ---- compact slot 1 (absolute slot 25, vector) ----
-  if (uShows[1] == 1) {
-    vec2 texUv1 = vUv * uLayerUvScale[1] + uLayerUvOffset[1];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds1 = 1.0;
-
-    if (uReproject[1] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[1].x
-          + vUv.y * (uReprojectTerrainLat[1].y - uReprojectTerrainLat[1].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[1].x;
-      float mDen = uReprojectMerc[1].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv1.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[1].z > 0.5) texUv1.y = min(texUv1.y, 1.0);
-      if (uReprojectMerc[1].w > 0.5) texUv1.y = max(texUv1.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds1 = step(0.0, texUv1.x) * step(texUv1.x, 1.0)
-                   * step(0.0, texUv1.y) * step(texUv1.y, 1.0);
-    }
-
-    vec4 texColor1 = texture2D(uTextures[1], texUv1) * vec4(uColors[1], 1.0);
-
-    float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
-    if (alpha1 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor1.rgb, 1.0), alpha1);
-      winningSlot = 25;
-      isTexturized = 1.0;
-
-    }
-  }
-
-
-
-  colorBuffer = compositedColor;
-
-  // Attr.a packs the winning slot index as (idx+1)/255 — 0 means no winner.
-  // Main shader: int winIdx = int(round(attr.a * 255.0)) - 1.
-  attrBuffer = vec4(
-    isWater,
-    isTexturized,
-    0.0,
-    float(winningSlot + 1) / 255.0
-  );
-
-  normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);
-}
-"
-`;
-
-exports[`generateCompositeFragmentShader snapshots > water only 1`] = `
-"
-precision highp float;
-precision highp int;
-
-#include <common>
-
-varying vec2 vUv;
-
-
-
-uniform int uShows[2];
-uniform vec3 uColors[2];
-uniform float uOpacities[2];
-uniform sampler2D uTextures[2];
-uniform vec2 uLayerUvOffset[2];
-uniform vec2 uLayerUvScale[2];
-uniform int uReproject[2];
-uniform vec2 uReprojectTerrainLat[2];
-// CPU-precomputed per-slot reprojection constants (see mutates.ts):
-//   .xy = (mRs, mDen) — source tile's Mercator band start + span,
-//   .z  = clamp-to-top-edge flag, .w = clamp-to-bottom-edge flag (polar cap).
-uniform vec4 uReprojectMerc[2];
-uniform bool uWaters[2];
-
-
-
-
-
-
-layout(location = 0) out vec4 colorBuffer;
-layout(location = 1) out vec4 attrBuffer;
-layout(location = 2) out vec4 normalBuffer;
-
-void main() {
-  vec4 compositedColor = vec4(0.0);
-  int winningSlot = -1;
-  float isWater = 0.0;
-  float isTexturized = 0.0;
-
-  vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
-  float hillshadeOpacity = 0.0; // 0 = no hillshade normal
-
-  // Shared WebMercator reprojection latitude for this fragment. The terrain lat
-  // range is tile-wide, so mLat is identical across every reprojecting slot —
-  // computed lazily on first use and reused by the rest (see reproject block).
-  float gReprojMLat = 0.0;
-  bool gReprojMLatReady = false;
-
-
-  // ---- compact slot 0 (absolute slot 0, raster) ----
-  if (uShows[0] == 1) {
-    vec2 texUv0 = vUv * uLayerUvScale[0] + uLayerUvOffset[0];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds0 = 1.0;
-
-    if (uReproject[0] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[0].x
-          + vUv.y * (uReprojectTerrainLat[0].y - uReprojectTerrainLat[0].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[0].x;
-      float mDen = uReprojectMerc[0].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv0.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[0].z > 0.5) texUv0.y = min(texUv0.y, 1.0);
-      if (uReprojectMerc[0].w > 0.5) texUv0.y = max(texUv0.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds0 = step(0.0, texUv0.x) * step(texUv0.x, 1.0)
-                   * step(0.0, texUv0.y) * step(texUv0.y, 1.0);
-    }
-
-    vec4 texColor0 = texture2D(uTextures[0], texUv0) * vec4(uColors[0], 1.0);
-
-    float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
-    if (alpha0 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor0.rgb, 1.0), alpha0);
-      winningSlot = 0;
-      isTexturized = 0.0;
-
-      isWater = uWaters[0] ? 1.0 : 0.0;
-    }
-  }
-
-  // ---- compact slot 1 (absolute slot 1, raster) ----
-  if (uShows[1] == 1) {
-    vec2 texUv1 = vUv * uLayerUvScale[1] + uLayerUvOffset[1];
-    // 1.0 unless the reproject branch below confines this slot to a sub-rect.
-    float inBounds1 = 1.0;
-
-    if (uReproject[1] == 1) {
-      // Affine UV is correct in longitude but stretches latitude. Remap this
-      // fragment's latitude through Mercator so it samples the source correctly.
-      //
-      // The only per-fragment transcendental left is mLat: it depends solely on
-      // vUv.y and the (tile-wide, slot-invariant) terrain lat range, so it is
-      // identical for every reprojecting slot — computed once and reused. The
-      // per-slot source band (mRs, mDen) and polar-cap flags are constant per slot
-      // and precomputed on the CPU (see mutates.ts), so no log/tan runs per slot.
-      if (!gReprojMLatReady) {
-        float lat = uReprojectTerrainLat[1].x
-          + vUv.y * (uReprojectTerrainLat[1].y - uReprojectTerrainLat[1].x);
-        gReprojMLat = log(tan(PI * 0.25 + lat * 0.5));
-        gReprojMLatReady = true;
-      }
-      float mRs = uReprojectMerc[1].x;
-      float mDen = uReprojectMerc[1].y;
-      // Only reproject when the source's Mercator span is wide enough to be
-      // numerically safe. For deep/upsampled tiles the span shrinks to ~1e-6 while
-      // mLat/mRs are ~O(1), so (mLat-mRs)/(mRn-mRs) catastrophically cancels in
-      // float32 and produces vertical-stretch noise. There the Mercator correction
-      // is sub-pixel anyway, so the affine texUv.y is both correct and stable.
-      if (abs(mDen) > 1e-3) {
-        texUv1.y = (gReprojMLat - mRs) / mDen;
-      }
-      // Polar cap fill: WebMercator content stops at ±~85.05° but Geographic
-      // terrain reaches ±90°. When this slot is the band-edge source (its
-      // north/south edge sits on the WM limit), clamp the polar overshoot onto
-      // that edge texel so the last available source row stretches across the cap
-      // instead of being dropped by the in-bounds test below. Non-edge tiles keep
-      // the normal drop.
-      if (uReprojectMerc[1].z > 0.5) texUv1.y = min(texUv1.y, 1.0);
-      if (uReprojectMerc[1].w > 0.5) texUv1.y = max(texUv1.y, 0.0);
-      // Confine the slot to the sub-rect it actually covers. With N:M draping each
-      // source tile covers only part of the terrain tile; outside its [0,1] range
-      // the sampler would smear the edge texel across the rest, so drop it there.
-      inBounds1 = step(0.0, texUv1.x) * step(texUv1.x, 1.0)
-                   * step(0.0, texUv1.y) * step(texUv1.y, 1.0);
-    }
-
-    vec4 texColor1 = texture2D(uTextures[1], texUv1) * vec4(uColors[1], 1.0);
-
-    float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
-    if (alpha1 > 0.01) {
-      compositedColor = mix(compositedColor, vec4(texColor1.rgb, 1.0), alpha1);
-      winningSlot = 1;
-      isTexturized = 0.0;
-
-      isWater = uWaters[1] ? 1.0 : 0.0;
-    }
-  }
-
-
-
-  colorBuffer = compositedColor;
-
-  // Attr.a packs the winning slot index as (idx+1)/255 — 0 means no winner.
-  // Main shader: int winIdx = int(round(attr.a * 255.0)) - 1.
-  attrBuffer = vec4(
-    isWater,
-    isTexturized,
-    0.0,
-    float(winningSlot + 1) / 255.0
+    float(packedRow & 255) / 255.0,
+    watermask,
+    float(packedRow >> 8) / 255.0,
+    covered
   );
 
   normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);
@@ -2607,6 +1749,8 @@ uniform float uOpacities[2];
 uniform sampler2D uTextures[2];
 uniform vec2 uLayerUvOffset[2];
 uniform vec2 uLayerUvScale[2];
+// Row of the slot's layer in the tile's settings texture; -1 without one.
+uniform int uSettingsRows[2];
 uniform int uReproject[2];
 uniform vec2 uReprojectTerrainLat[2];
 // CPU-precomputed per-slot reprojection constants (see mutates.ts):
@@ -2651,9 +1795,9 @@ layout(location = 2) out vec4 normalBuffer;
 
 void main() {
   vec4 compositedColor = vec4(0.0);
-  int winningSlot = -1;
-  float isWater = 0.0;
-  float isTexturized = 0.0;
+  int settingsRow = -1;
+  float covered = 0.0;
+  float watermask = 0.0;
 
   vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
   float hillshadeOpacity = 0.0; // 0 = no hillshade normal
@@ -2665,7 +1809,7 @@ void main() {
   bool gReprojMLatReady = false;
 
 
-  // ---- compact slot 0 (absolute slot 0, raster) ----
+  // ---- compact slot 0 ----
   if (uShows[0] == 1) {
     vec2 texUv0 = vUv * uLayerUvScale[0] + uLayerUvOffset[0];
     // 1.0 unless the reproject branch below confines this slot to a sub-rect.
@@ -2716,13 +1860,12 @@ void main() {
     float alpha0 = texColor0.a * uOpacities[0] * inBounds0;
     if (alpha0 > 0.01) {
       compositedColor = mix(compositedColor, vec4(texColor0.rgb, 1.0), alpha0);
-      winningSlot = 0;
-      isTexturized = 0.0;
-
+      settingsRow = uSettingsRows[0];
+      covered = 1.0;
     }
   }
 
-  // ---- compact slot 1 (absolute slot 1, raster) ----
+  // ---- compact slot 1 ----
   if (uShows[1] == 1) {
     vec2 texUv1 = vUv * uLayerUvScale[1] + uLayerUvOffset[1];
     // 1.0 unless the reproject branch below confines this slot to a sub-rect.
@@ -2773,27 +1916,24 @@ void main() {
     float alpha1 = texColor1.a * uOpacities[1] * inBounds1;
     if (alpha1 > 0.01) {
       compositedColor = mix(compositedColor, vec4(texColor1.rgb, 1.0), alpha1);
-      winningSlot = 1;
-      isTexturized = 0.0;
-
+      settingsRow = uSettingsRows[1];
+      covered = 1.0;
     }
   }
 
 
-  // Quantized-mesh watermask: 0 = land, 255 = water (per spec). Takes priority
-  // over per-slot uWaters — even if no winning slot flagged water, watermask
-  // can still mark this pixel as water. Threshold at 0.5 (byte > 127).
-  isWater = max(isWater, step(0.5, nvrWatermaskBSpline(vUv)));
+  // Quantized-mesh watermask: 0 = land, 255 = water (per spec). Threshold at
+  // 0.5 (byte > 127).
+  watermask = step(0.5, nvrWatermaskBSpline(vUv));
 
   colorBuffer = compositedColor;
 
-  // Attr.a packs the winning slot index as (idx+1)/255 — 0 means no winner.
-  // Main shader: int winIdx = int(round(attr.a * 255.0)) - 1.
+  int packedRow = settingsRow + 1;
   attrBuffer = vec4(
-    isWater,
-    isTexturized,
-    0.0,
-    float(winningSlot + 1) / 255.0
+    float(packedRow & 255) / 255.0,
+    watermask,
+    float(packedRow >> 8) / 255.0,
+    covered
   );
 
   normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);
@@ -2848,9 +1988,9 @@ layout(location = 2) out vec4 normalBuffer;
 
 void main() {
   vec4 compositedColor = vec4(0.0);
-  int winningSlot = -1;
-  float isWater = 0.0;
-  float isTexturized = 0.0;
+  int settingsRow = -1;
+  float covered = 0.0;
+  float watermask = 0.0;
 
   vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
   float hillshadeOpacity = 0.0; // 0 = no hillshade normal
@@ -2864,20 +2004,18 @@ void main() {
 
 
 
-  // Quantized-mesh watermask: 0 = land, 255 = water (per spec). Takes priority
-  // over per-slot uWaters — even if no winning slot flagged water, watermask
-  // can still mark this pixel as water. Threshold at 0.5 (byte > 127).
-  isWater = max(isWater, step(0.5, nvrWatermaskBSpline(vUv)));
+  // Quantized-mesh watermask: 0 = land, 255 = water (per spec). Threshold at
+  // 0.5 (byte > 127).
+  watermask = step(0.5, nvrWatermaskBSpline(vUv));
 
   colorBuffer = compositedColor;
 
-  // Attr.a packs the winning slot index as (idx+1)/255 — 0 means no winner.
-  // Main shader: int winIdx = int(round(attr.a * 255.0)) - 1.
+  int packedRow = settingsRow + 1;
   attrBuffer = vec4(
-    isWater,
-    isTexturized,
-    0.0,
-    float(winningSlot + 1) / 255.0
+    float(packedRow & 255) / 255.0,
+    watermask,
+    float(packedRow >> 8) / 255.0,
+    covered
   );
 
   normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);

@@ -1,7 +1,7 @@
 // @vitest-environment node
 // The allocation guard replaces the global typed array constructors, which
 // jsdom's realm would not see.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import * as h5wasm from "h5wasm";
 import { describe, expect, it, vi } from "vitest";
 
@@ -166,7 +166,7 @@ describe("classic netCDF with corrupted bytes", () => {
       expect((await readBounded(name, bytes, 8)).error).toBeUndefined();
     }
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.constantFrom(...FILES),
         fc.array(fc.record({ at: fc.nat(), value: fc.nat(255) }), {
           maxLength: 6,

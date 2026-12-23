@@ -222,6 +222,26 @@ pub fn ortho_camera_transform(child: TileXYZ, parent_z: usize) -> OrthoCamTransf
     }
 }
 
+/// Fewest grid steps around the full circle that keep a flat globe's outline
+/// round: one step is 2.8° and bulges 2 km above its chord.
+// Ref: https://github.com/maplibre/maplibre-gl-js/blob/ae1d25d5aa764a5998bac937bb7ba12a60c294aa/src/geo/projection/vertical_perspective_projection.ts
+const FLAT_GLOBE_SEGMENTS: FloatType = 128.;
+
+/// Grid segments per side for a flat tile covering `extent`: `min_segments`,
+/// doubled until the grid no longer shows as a polygon. Doubling, rather than
+/// taking the larger of the two counts, puts every edge vertex of a tile on
+/// the edge of its neighbour one level finer too, so a gap between them is at
+/// most one step's bulge.
+pub fn flat_tile_segments(extent: &Extent<FloatType, Radians>, min_segments: usize) -> usize {
+    let turns = (extent.east - extent.west).val() / std::f64::consts::TAU;
+    let round = (turns * FLAT_GLOBE_SEGMENTS).round() as usize;
+    let mut segments = min_segments.max(1);
+    while segments < round {
+        segments *= 2;
+    }
+    segments
+}
+
 /// Construct a flat tile geometry with RTC translation.
 /// Returns a tuple of (Geometry, RTC translation vector).
 /// Vertices in the geometry are in local space relative to the RTC center.
@@ -559,6 +579,119 @@ mod tests {
             expected.z.val(),
             epsilon = 1.0
         );
+    }
+
+    /// Every tile of the levels `zooms` of both schemes, with its extent and
+    /// whether its rows are Mercator-spaced. A flat mesh has the same shape at
+    /// every longitude, so one column per level stands for all.
+    fn first_column_tiles(
+        zooms: std::ops::RangeInclusive<usize>,
+    ) -> Vec<(TileXYZ, Extent<FloatType, Radians>, bool)> {
+        use navara_core::TilingScheme;
+
+        [
+            (TilingScheme::WebMercator { tms: false }, true),
+            (TilingScheme::Geographic { tms: false }, false),
+        ]
+        .into_iter()
+        .flat_map(|(scheme, mercator_v)| {
+            zooms.clone().flat_map(move |z| {
+                let scheme = scheme.clone();
+                (0..1 << z).map(move |y| {
+                    let coords = TileXYZ { x: 0, y, z };
+                    (coords, scheme.tile_extent(coords), mercator_v)
+                })
+            })
+        })
+        .collect()
+    }
+
+    /// The flat globe stays round at every level: no grid edge of a flat tile
+    /// cuts deeper than 2 km below the ellipsoid, and no cell diagonal deeper
+    /// than 4 km.
+    #[test]
+    fn flat_tiles_follow_the_ellipsoid_at_every_level() {
+        use navara_core::{Meters, WGS84_64, XYZ};
+
+        let mut checked = 0;
+        for (coords, extent, mercator_v) in first_column_tiles(0..=8) {
+            let segments = flat_tile_segments(&extent, 10);
+            let (g, center) = tile_triangles_flat(WGS84_64, &extent, segments, 0., mercator_v);
+            let position = |i: u32| {
+                let i = i as usize * 3;
+                Vec3::new(
+                    g.vertices[i] as f64,
+                    g.vertices[i + 1] as f64,
+                    g.vertices[i + 2] as f64,
+                ) + center
+            };
+            let uv = |i: u32| (g.uvs[i as usize * 2], g.uvs[i as usize * 2 + 1]);
+            for [a, b, c] in g.indices.as_chunks::<3>().0 {
+                for (from, to) in [(*a, *b), (*b, *c), (*c, *a)] {
+                    let middle = (position(from) + position(to)) / 2.;
+                    let depth = -WGS84_64
+                        .xyz_to_lle(XYZ {
+                            x: Meters::new(middle.x),
+                            y: Meters::new(middle.y),
+                            z: Meters::new(middle.z),
+                        })
+                        .height
+                        .val();
+                    let is_grid_edge = uv(from).0 == uv(to).0 || uv(from).1 == uv(to).1;
+                    let limit = if is_grid_edge { 2_000. } else { 4_000. };
+                    assert!(
+                        depth <= limit,
+                        "{coords:?} (mercator: {mercator_v}) cuts {depth} m deep"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    /// Where a coarse tile meets a finer one, the finer edge has a vertex at
+    /// each of the coarse edge's, whatever the scheme and `min_segments`, so a
+    /// gap between them is at most one step's bulge.
+    #[test]
+    fn neighbouring_levels_share_their_edge_vertices() {
+        use navara_core::TilingScheme;
+
+        for scheme in [
+            TilingScheme::WebMercator { tms: false },
+            TilingScheme::Geographic { tms: false },
+        ] {
+            let segments_at = |z, min_segments| {
+                let extent = scheme.tile_extent(TileXYZ { x: 0, y: 0, z });
+                flat_tile_segments(&extent, min_segments)
+            };
+            for min_segments in 1..=200 {
+                for z in 0..=8 {
+                    // The finer edge covers half of the coarse one.
+                    let fine = segments_at(z + 1, min_segments) * 2;
+                    let coarse = segments_at(z, min_segments);
+                    assert_eq!(
+                        fine % coarse,
+                        0,
+                        "{scheme:?} z{z}, min_segments {min_segments}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `min_segments` is a floor: a larger one refines every level, and a
+    /// level whose tiles are small enough uses it unchanged.
+    #[test]
+    fn min_segments_is_a_floor_for_flat_tiles() {
+        for (coords, extent, _) in first_column_tiles(0..=8) {
+            let segments = flat_tile_segments(&extent, 10);
+            assert!(segments >= 10, "{coords:?}");
+            if coords.z >= 4 {
+                assert_eq!(segments, 10, "{coords:?}");
+            }
+            assert_eq!(flat_tile_segments(&extent, 200), 200, "{coords:?}");
+        }
     }
 
     /// A Geographic terrain tile fully inside the polar cap collapses onto the WM

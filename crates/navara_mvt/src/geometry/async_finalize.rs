@@ -54,12 +54,12 @@ pub(crate) fn spawn_parse_mvt_task(
     drawn: Option<TileXYZ>,
     tile_extent: Extent<FloatType, Radians>,
     order: &OrderByDistance,
-    layers: &[OwnedMatchedLayerInfo],
+    layers: &[&OwnedMatchedLayerInfo],
     pbf_handle: Handle,
     shared_pbf: bool,
     compression: u8,
 ) -> Option<Vec<Entity>> {
-    let configs = tile_parse_configs(layers.iter().map(OwnedMatchedLayerInfo::as_ref), drawn);
+    let configs = tile_parse_configs(layers.iter().map(|l| l.as_ref()), drawn);
     if configs.is_empty() {
         // No task (and thus no finalize) will ever consume the pbf; free it now
         // instead of leaving it resident until the tile's data requester is
@@ -144,11 +144,11 @@ pub(crate) fn finalize_parsed_mvt(
 ) {
     for (delegator, mut result, ctx) in &mut completed {
         // Only finalize if this parse's RenderedTile is *still* the canonical
-        // tile for its handle. If the tile was evicted (handle absent) or the
+        // tile for its handle, or a supplement of it. If the tile was evicted (handle absent) or the
         // handle was reused by a newer tile (maps to a different entity), the
         // result is stale: drop it without spawning orphan/duplicate features.
         let is_current = tile_caches.iter_mut().any(|mut tc| {
-            if tc.rendered_tile_caches.get(&ctx.tile_handle) == Some(&ctx.rendered_tile) {
+            if tc.takes_features(&ctx.tile_handle, ctx.rendered_tile) {
                 // Force a re-traversal so the freshly linked features get
                 // activated even when the camera is static by the time parsing
                 // finishes (activation only runs while tiles are traversed).
@@ -323,12 +323,13 @@ pub(crate) fn cancel_evicted_parse_tasks(
     >,
 ) {
     for (delegator, ctx, delegatee) in &pending {
-        // Still valid only while the handle maps to *this* RenderedTile. Covers
+        // Still valid only while the handle maps to *this* RenderedTile, or
+        // it holds a supplement of the tile. Covers
         // eviction (handle gone) and evict + re-add (handle now maps to a newer
         // tile entity).
         let still_current = tile_caches
             .iter()
-            .any(|tc| tc.rendered_tile_caches.get(&ctx.tile_handle) == Some(&ctx.rendered_tile));
+            .any(|tc| tc.takes_features(&ctx.tile_handle, ctx.rendered_tile));
         if !still_current {
             // Free the pbf in case it was never dispatched (the dispatch frees it
             // otherwise; this is a no-op then), and cancel the task.
@@ -784,5 +785,115 @@ mod test {
 
         let rt = world.entity(rendered_tile).get::<RenderedTile>().unwrap();
         assert_eq!(rt.feature_ids.as_deref(), Some(&[][..]));
+    }
+
+    /// A layer added to a built tile is parsed on its own into the entity that
+    /// holds its features until they join the tile, which stays as it is.
+    #[test]
+    fn it_should_parse_only_an_added_layer_and_finalize_it_beside_the_tile() {
+        use std::sync::Arc;
+
+        use bevy_ecs::system::RunSystemOnce;
+        use navara_core::TileXYZ;
+        use navara_data_requester::{DataManager, DataRequester, DataRequesterStatus};
+        use navara_layer::LayerStore;
+        use navara_tile_component::{VectorTile, VectorTileQuadtree};
+        use navara_vector_tile::{
+            AddedSourceLayers, RenderedTile, SourceId, TileCacheManager, TileSource,
+            TraversalConfig, VectorResolveRevision, VectorTileSourceResources,
+            tile::supplement::{advance_supplements, supplement_source_tiles},
+        };
+
+        use crate::source::{MvtSource, OwnedMatchedLayerInfo};
+
+        let mut world = World::new();
+        world.init_resource::<BatchTable>();
+        world.init_resource::<BufferStore>();
+        world.init_resource::<DataManager>();
+        world.init_resource::<LayerStore>();
+        world.init_resource::<VectorResolveRevision>();
+
+        let mut qt = VectorTileQuadtree::new_with_linear_qt();
+        qt.qt
+            .initialize_zero(&|(x, y, z)| VectorTile::new(TileXYZ { x, y, z }, 0., 0.));
+        let handle = qt.qt.zero().unwrap().handle();
+        let qt = world.spawn(qt).id();
+        let tile = world
+            .spawn(RenderedTile {
+                tile_handle: handle,
+                feature_ids: Some(vec![]),
+            })
+            .id();
+        let mut tc = TileCacheManager::default();
+        tc.rendered_tile_caches.insert(handle, tile);
+        let tc = world.spawn(tc).id();
+        let layer = |id: &str| OwnedMatchedLayerInfo {
+            layer_id: id.to_string(),
+            appearances: Arc::default(),
+            limit_layers: None,
+        };
+        world.spawn((
+            VectorTileSourceResources::new(
+                SourceId::new("mvt".to_string(), TraversalConfig::default()),
+                qt,
+                tc,
+                vec![],
+            ),
+            TileSource(Box::new(MvtSource {
+                url: "https://example.com/{z}/{x}/{y}.pbf".to_string(),
+                layers: vec![layer("building"), layer("poi")],
+                max_zoom: 14,
+            })),
+            AddedSourceLayers {
+                layer_ids: vec!["poi".to_string()],
+            },
+        ));
+
+        world.run_system_once(supplement_source_tiles).unwrap();
+        world.run_system_once(advance_supplements).unwrap();
+        world
+            .query::<&mut DataRequester>()
+            .single_mut(&mut world)
+            .unwrap()
+            .status = DataRequesterStatus::Success;
+        world.run_system_once(advance_supplements).unwrap();
+
+        let held = world
+            .get::<TileCacheManager>(tc)
+            .unwrap()
+            .supplements
+            .of(&handle)[0]
+            .entity;
+        world.run_system_once(cancel_evicted_parse_tasks).unwrap();
+        let (parse, context, cancelled) = world
+            .query::<(
+                Entity,
+                &MvtParseFinalizeContext,
+                bevy_ecs::query::Has<Deleted>,
+            )>()
+            .single(&world)
+            .unwrap();
+        assert!(!cancelled);
+        assert_eq!(context.rendered_tile, held);
+        let parsed: Vec<&str> = context
+            .appearances
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(parsed, ["poi"]);
+
+        // The worker answers.
+        world.despawn(parse);
+        spawn_completed_point_parse(&mut world, handle);
+        world
+            .query::<&mut MvtParseFinalizeContext>()
+            .single_mut(&mut world)
+            .unwrap()
+            .rendered_tile = held;
+        world.run_system_once(finalize_parsed_mvt).unwrap();
+
+        let features_of = |e: Entity| world.get::<RenderedTile>(e).unwrap().feature_ids.clone();
+        assert!(features_of(held).is_some_and(|ids| !ids.is_empty()));
+        assert_eq!(features_of(tile), Some(vec![]));
     }
 }

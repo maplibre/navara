@@ -31,10 +31,11 @@ node --test target/plan-models/<name>.test.mjs
 
 [examples/tiles3d_lifecycle.test.mjs](examples/tiles3d_lifecycle.test.mjs) is
 the template: copy it and replace the state, the actions, the rule and the
-probes. `fc.check` with a fixed `seed` returns the shrunk counterexample
-instead of throwing, so a test can assert that a rejected design fails and
-print the actions that break it. A run is random sampling, not a proof:
-`FC_SEED` and `FC_NUM_RUNS` set another seed and more cases.
+probes. Its `explore` awaits `fc.assert` with a fixed `seed` and a plugin that
+takes the result, shrunk counterexample included, instead of throwing, so a
+test can assert that a rejected design fails and print the actions that break
+it. A run is random sampling, not a proof: `FC_SEED` and `FC_NUM_RUNS` set
+another seed and more cases.
 
 ## Writing the model
 

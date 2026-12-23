@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { ComponentDatatype } from "@cesium/engine";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -715,8 +715,8 @@ const unpackUint = (texel: ArrayLike<number>, channels: number[]) =>
   );
 
 describe("featureIdsOfTexels against CesiumJS's czm_unpackUint", () => {
-  it("reads every texel's channels the same way", () => {
-    fc.assert(
+  it("reads every texel's channels the same way", async () => {
+    await fc.assert(
       fc.property(
         fc
           .uint8Array({ minLength: 4, maxLength: 64 })

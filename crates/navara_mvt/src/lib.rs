@@ -40,9 +40,10 @@ impl Plugin for MvtPlugin {
         app.add_systems(
             Update,
             (
-                // Finalized features take the appearances of the parse, which
-                // a layer update in the same frame must reach first.
-                geometry::finalize_parsed_mvt.after(layer::system::update_mvt_layer),
+                // Finalized features take the layers and appearances of the
+                // parse, which a layer update or deletion in the same frame
+                // must reach first (the deletion runs after the update).
+                geometry::finalize_parsed_mvt.after(layer::system::delete_mvt_layer),
                 geometry::cancel_evicted_parse_tasks,
             ),
         );
@@ -60,29 +61,32 @@ mod test {
 
     use super::*;
 
-    /// `finalize_parsed_mvt` takes the appearances an update writes in the same
-    /// frame: it runs after `update_mvt_layer`, with a sync point between.
+    /// `finalize_parsed_mvt` takes the layers and appearances an update or a
+    /// deletion writes in the same frame: it runs after `update_mvt_layer` and
+    /// `delete_mvt_layer`, with a sync point between.
     #[test]
-    fn finalize_runs_after_the_layer_update() {
+    fn finalize_runs_after_the_layer_update_and_deletion() {
         let mut app = App::new();
         app.add_plugins(MvtPlugin);
         let world = app.world_mut();
         let mut schedule = world.resource_mut::<Schedules>().remove(Update).unwrap();
         schedule.initialize(world).unwrap();
-        {
-            let find = |system: TypeId| {
-                schedule
-                    .systems()
-                    .unwrap()
-                    .enumerate()
-                    .find(|(_, (_, s))| s.system_type() == system)
-                    .map(|(i, (key, _))| (i, key))
-                    .unwrap()
-            };
-            let (update, update_key) =
-                find(IntoSystem::into_system(layer::system::update_mvt_layer).system_type());
-            let (finalize, finalize_key) =
-                find(IntoSystem::into_system(geometry::finalize_parsed_mvt).system_type());
+        let find = |system: TypeId| {
+            schedule
+                .systems()
+                .unwrap()
+                .enumerate()
+                .find(|(_, (_, s))| s.system_type() == system)
+                .map(|(i, (key, _))| (i, key))
+                .unwrap()
+        };
+        let (finalize, finalize_key) =
+            find(IntoSystem::into_system(geometry::finalize_parsed_mvt).system_type());
+        for writer in [
+            IntoSystem::into_system(layer::system::update_mvt_layer).system_type(),
+            IntoSystem::into_system(layer::system::delete_mvt_layer).system_type(),
+        ] {
+            let (writer, writer_key) = find(writer);
             // Unordered, the two would conflict on `MvtParseFinalizeContext`.
             assert!(
                 !schedule
@@ -90,17 +94,17 @@ mod test {
                     .conflicting_systems()
                     .iter()
                     .any(|(a, b, _)| {
-                        [*a, *b] == [update_key, finalize_key]
-                            || [*b, *a] == [update_key, finalize_key]
+                        [*a, *b] == [writer_key, finalize_key]
+                            || [*b, *a] == [writer_key, finalize_key]
                     })
             );
-            assert!(update < finalize);
+            assert!(writer < finalize);
             assert!(
                 schedule
                     .systems()
                     .unwrap()
-                    .skip(update)
-                    .take(finalize - update)
+                    .skip(writer)
+                    .take(finalize - writer)
                     .any(|(_, s)| s.system_type() == TypeId::of::<ApplyDeferred>())
             );
         }

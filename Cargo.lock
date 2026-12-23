@@ -2318,6 +2318,7 @@ dependencies = [
  "bevy_ecs",
  "navara_buffer_store",
  "navara_component",
+ "navara_core",
  "navara_data_requester",
  "navara_feature_component",
  "navara_parser",

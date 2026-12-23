@@ -15,7 +15,8 @@ Every terrain tile can carry several overlays at once. Compositing them **per
 fragment, every frame** would cost N texture lookups for each pixel of every
 tile. Instead the overlays are baked **once, off-screen**, into a small per-tile
 atlas whenever something changes; the terrain's main shader then samples just
-that atlas (2–3 lookups) no matter how many overlays the tile has.
+that atlas (2–3 lookups) no matter how many overlays the tile has, plus three
+texel fetches of the settings texture where a vector layer won the pixel.
 
 So two shaders are involved, and the rest of this document follows one tile's
 overlays through them, end to end:
@@ -37,8 +38,8 @@ flowchart TD
   IN --> SNAP["<b>2 · Snapshot</b><br/>buildCompositeLayers()<br/>CompositeLayer[] + globals"]
   SNAP --> PLAN["<b>3 · Plan</b><br/>planSlots() → SlotPlan"]
   PLAN --> BAKE["<b>4 · Bake</b><br/>enhancer chain → MRT atlas"]
-  BAKE --> ATLAS["atlas: color · attr · normal"]
-  ATLAS --> MAIN["<b>5 · Sample</b><br/>main shader reads atlas"]
+  BAKE --> ATLAS["atlas: color · attr · normal<br/>settings texture: a row per vector layer"]
+  ATLAS --> MAIN["<b>5 · Sample</b><br/>main shader reads both"]
   MAIN --> SCREEN["screen"]
 ```
 
@@ -71,7 +72,6 @@ graph TD
     Base["tileCompositeBaseEnhancer<br/>skeleton + core uniforms"]
     Hill["tileHillshadeEnhancer"]
     Elev["tileElevationHeatmapEnhancer"]
-    Water["tileWaterEnhancer"]
     Mask["tileWatermaskEnhancer"]
     Compose["compose.ts<br/>chain + feature derivation"]
   end
@@ -81,7 +81,7 @@ graph TD
   TileMesh -->|"runCompositePassIfDirty()"| Compositor
   Compositor --> Cache
   Compositor -->|"createCompositeLayerEnhancers()"| Compose
-  Compose --> Hill & Elev & Water & Mask
+  Compose --> Hill & Elev & Mask
   Compositor -->|"buildCompositeFragmentShader()"| Base
 ```
 
@@ -290,14 +290,14 @@ by another reason (a hillshade arriving, a watermask, a raster re-resolve, a
 material update, a pick) bakes them too, with the lines at the current width.
 
 After the bake, `bindSlots()` points each vector slot's texture at its bake
-target, sets identity UV, sets `shows`, and — via `copyMeshAttrs` — copies a
-**representative** source mesh's enhancer state (reflectivity, roughness, water,
-shininess, emissive, effect id, …) into the **main** shader's per-slot uniform
-arrays. Any source mesh of a layer is a faithful representative because these
-attributes are uniform across a clamp-to-ground layer's tiles. Keep this split in
-mind for the rest of the pipeline: **the composite pass only ever bakes a layer's
-color plus a few flags; precision-sensitive material attributes stay in per-slot
-uniforms** and are looked up later by the main shader.
+target, sets identity UV, sets `shows`, and reads the slot's `LayerSettings`
+(reflectivity, roughness, water, shininess, emissive, effect id, …) from a
+**representative** source mesh. Any source mesh of a layer is a faithful
+representative because these attributes are uniform across a clamp-to-ground
+layer's tiles. Keep this split in mind for the rest of the pipeline: **the atlas
+only ever holds a layer's color and which layer won; the layer's settings go in
+full float precision into the tile's settings texture**, where the main shader
+looks them up.
 
 ### Baked raster mosaics (Geographic terrain)
 
@@ -373,8 +373,8 @@ that is **shown AND bound to a texture**:
 - **`CompositeLayer`** — a discriminated union: `raster` (a raster tile *or* a
   texturized vector scene), `hillshade`, or `elevationHeatmap`. Each carries its
   `absSlot`, `region` (`raster` | `vector`), `texture`, and UV transform; raster
-  layers also carry color / opacity / water, `elevationHeatmap` and
-  `hillshade` layers opacity. On Geographic terrain, `raster`
+  layers also carry color / opacity and, for a vector layer, its `settings`;
+  `elevationHeatmap` and `hillshade` layers carry opacity. On Geographic terrain, `raster`
   **and** `elevationHeatmap` layers carry a `reproject` `[south, north]`
   latitude range, supplied by the slot's drape resolver (`slotReproject`) —
   hillshade is terrain-side and never reprojects (see
@@ -406,10 +406,10 @@ graph LR
   abs -->|"planSlots()"| cmp
 ```
 
-The **absolute** slot index is carried through and baked into the composite
-shader as `winningSlot`, so the main shader can still index its per-slot uniform
-arrays (reflectivity, water params, …) by the winner decoded from the atlas. The
-`SlotPlan` and the derived `CompositeFeatures` are everything the bake needs.
+Binding the plan gives each vector layer the next row of the tile's settings
+texture. The row goes to the composite shader per compact slot (`uSettingsRows`,
+`-1` for a raster), which bakes the winner's into the atlas. The `SlotPlan` and
+the derived `CompositeFeatures` are everything the bake needs.
 
 ## 4. Baking the atlas
 
@@ -429,7 +429,7 @@ enhancer also attaches and binds its own uniforms:
 graph TD
   Features["CompositeFeatures"] -->|"createCompositeLayerEnhancers()"| Chain
   subgraph Chain["Active enhancer chain (inactive → undefined, filtered out)"]
-    H2["hillshade"] --> E2["elevation"] --> W2["water"] --> M2["watermask"]
+    H2["hillshade"] --> E2["elevation"] --> M2["watermask"]
   end
   Chain -->|"composeCompositeContributions()"| Contrib["CompositeShaderContributions"]
   Contrib -->|"buildCompositeFragmentShader()"| FS["fragment shader"]
@@ -450,7 +450,6 @@ plugs into named hooks:
 | `includes()` | GLSL chunks inlined before `main()` |
 | `sampleProducer(ctx)` | override the per-slot sampler (e.g. heatmap colormap) |
 | `perSlotPostSample(ctx)` | transform `texColor` after sampling (e.g. zero hillshade) |
-| `perSlotOnWinner(ctx)` | update attrs when a slot wins the blend (e.g. water flag) |
 | `postLoop(n)` | code after the slot loop (e.g. normal pass, watermask) |
 | `defines` | material `#define`s |
 | `attachUniforms` / `bindSlot` / `bindGlobal` | create + sync the enhancer's own uniforms |
@@ -468,7 +467,7 @@ per tile by `TileTextureCache`. The single quad draw writes all of them:
 | Attachment | Channels | Meaning |
 | --- | --- | --- |
 | `color` | rgba | Alpha-over composited diffuse (last opaque writer wins) |
-| `attr` | r / g / b / a | `isWater` / `isTexturized` / `0` / `(winningSlot+1)/255` |
+| `attr` | r, b / g / a | Low and high byte of the winner's settings row + 1, `0` when a raster or no layer won / watermask / `1` where a layer won |
 | `normal` | rgb / a | Hillshade normal in `[0,1]` / the hillshade's opacity, `0` when none |
 
 Only the main shader's hillshade branch reads `normal`, so the atlas has that
@@ -491,32 +490,48 @@ recently released atlases of either shape.
 A tile with nothing to composite — no active slot and no watermask — takes no
 atlas, and gives the one it holds back to the pool (`dropAtlas`). Its main
 shader then samples three's 1×1 all-zero texture for every attachment, which
-reads as a cleared atlas would: no color over the base, no winner, no water,
-no hillshade normal.
-
-That `attr.a` is how the absolute winning slot survives into the main shader,
-and `attr.g` is how raster and vector pixels stay distinguishable — both used in
-the next stage.
+reads as a cleared atlas would: no color over the base, no settings row, no
+water, no hillshade normal.
 
 `attr` is sampled with `NearestFilter`, while `color` and `normal` stay linear.
-A filtered fetch on the edge between two slots would blend their indices into a
-slot that never won the texel (often an unused one with zeroed uniforms), and
-the interpolated `attr.r` / `attr.g` flags would no longer describe the slot
-`attr.a` names.
+A filtered fetch on the edge between two layers would blend their rows into a
+row that never won the texel.
+
+**Settings texture.** `LayerSettingsTable` (`tileTexture/layerSettings.ts`)
+holds the settings of the tile's vector layers as an RGBA32F texture, one row of
+three texels a layer:
+
+| Texel | x | y | z | w |
+| --- | --- | --- | --- | --- |
+| 0 | reflectivity | roughness | shininess | specular strength |
+| 1 | emissive r | emissive g | emissive b | emissive intensity |
+| 2 | flags: 1 specular, 2 water | wave exaggeration | wave index | effect ids mask |
+
+- The composite pass writes the rows with the atlas, whose `attr` names them, so
+  the two always describe the same layers. The cache entry owns both, and they
+  are given back together; only the atlas is pooled.
+- The texture starts at 8 rows and doubles when a tile has more vector layers, up
+  to 2048 rows, the smallest `MAX_TEXTURE_SIZE` WebGL2 allows. Layers past that
+  read the last row, with one warning. A tile without a vector layer has no
+  settings texture, and three binds its 1×1 texture.
+- The tile reports its bytes to the memory ledger with the atlas's
+  (`TileTextureCompositor.outputsGpuBytes`).
+- The waves of water layers stay uniforms, since they advance every frame. The
+  wave index names the entry ([WATER.md](WATER.md)).
 
 ## 5. Sampling on screen
 
 The terrain's main shader (injected via `material/macro/tileShader.ts`) is now
-thin: it samples each atlas attachment it needs once at `vOrigUv` and reads
-per-slot uniforms by the decoded winner instead of looping over every slot.
+thin: it samples each atlas attachment it needs once at `vOrigUv` and reads the
+winner's settings row instead of looping over every slot.
 
 - **Color** — `color` is composited over the base via a premultiplied "over".
-- **Winner lookup** — `winIdx = round(attr.a * 255) − 1`; the shader indexes its
-  per-slot uniform arrays (reflectivity, roughness, water params, emissive, …)
-  at `winIdx`, recovering the full-precision attributes the bake left behind.
-- **`attr.g` (isTexturized)** — separates raster from vector: vector pixels carry
-  the batch id for picking, and emissive / effect output is gated to them.
-- **`attr.r` (isWater)** — drives a specular / water reflection on that pixel.
+- **Settings row** — `attr.r` and `attr.b` decode to `settingsRow`. At 0 or above
+  a vector layer won (`isTexturizedLayer`), and its row gives the reflectivity,
+  roughness, water, emissive and the rest. Elsewhere the shader's defaults apply
+  (`DEFAULT_LAYER_SETTINGS`). Only vector pixels carry a batch id for picking and
+  write emissive / effect output.
+- **`attr.g` (watermask)** — makes the pixel water where no vector layer won.
 - **`normal`** — applied as a hillshade perturbation (next section).
 
 ## Hillshade: a worked example
@@ -620,7 +635,7 @@ After each rendered frame the view calls
 `TileMesh.releaseDrapeGpuMemoryUnlessDrawn()` on every tile. A tile the frame
 did not draw (hidden, or outside every camera) disposes its baked raster
 render targets (`RasterDrapeResolver.release`), returns its atlas to the pool
-(`TileTextureCache.releaseAtlas`), and reports the smaller footprint to the
+and frees its settings texture (`TileTextureCache.releaseAtlas`), and reports the smaller footprint to the
 memory ledger; its vector layers hold no memory of their own. The atlas stays
 while the mesh being replaced still holds the handle's cache entry, since
 that mesh may still draw with it. A released tile keeps its Rust-resolved
@@ -634,10 +649,10 @@ active.
 Quantized-mesh terrain adds per-vertex normals (which force a Lambert material,
 like hillshade) and an optional **watermask** extension. The watermask is a
 slot-independent global rather than a per-slot layer: `tileWatermaskEnhancer`
-declares it in `globalUniformDecls`, samples it once in `postLoop`, and OR's the
-result into `isWater`. So even an open-ocean tile with no raster/vector overlays
-still bakes water into `attr.r` for the main shader — which is why the bake runs
-for a watermask-only tile even though it has zero slots.
+declares it in `globalUniformDecls` and samples it once in `postLoop` into
+`attr.g`. So even an open-ocean tile with no raster/vector overlays still bakes
+its water for the main shader — which is why the bake runs for a watermask-only
+tile even though it has zero slots.
 
 **Smoothing.** The mask is binary at its texel size, so it is read through a
 cubic B-spline (four bilinear fetches on a `LinearFilter` texture) and
@@ -650,17 +665,15 @@ the `NearestFilter` attr atlas, so its texel size still shows as a fine step,
 and a tile cannot read its neighbor's mask, so an edge crossing a tile border
 can shift by under a mask texel there.
 
-**Winner rules.** A watermask tile can also have a **winning raster slot**, and
-`attr.r` ORs the watermask into whatever slot wins. The main shader
-(`generateTileMapFragment`) therefore decides `tileWater` as follows:
+**Winner rules.** `attr.g` holds the watermask whatever layer won the texel. The
+main shader (`generateTileMapFragment`) decides `tileWater` as follows:
 
-- A raster winner (or no winner, open ocean) is water whenever `attr.r` says so
-  and takes the watermask's waves (the terrain layer's `waveExaggeration`,
+- A raster winner (or no winner, open ocean) is water where `attr.g` says so and
+  takes the watermask's waves (the terrain layer's `waveExaggeration`,
   `waveStrength`, `waveDirection` and `flowSpeed`).
-- A vector winner is water only through the water flag (y) of its per-slot
-  `uWaterParams` and takes its `waveExaggeration` (x), so a non-water vector
-  layer drawn over the sea stays dry. It reads the waves of its own slot
-  ([WATER.md](WATER.md)).
+- A vector winner is water only through the water flag of its settings row, and
+  takes that row's wave exaggeration and waves ([WATER.md](WATER.md)), so a
+  non-water vector layer drawn over the sea stays dry.
 - Water pixels go through the shared water chunk ([WATER.md](WATER.md)) with
   the winner's color as the body color. The terrain layer's `waterMaskColor`
   (`RasterTileInternalMaterial.water_mask_color` → `uWaterMaskColor.rgb`, alpha
@@ -668,7 +681,9 @@ can shift by under a mask texel there.
 
 The water branch compiles when `hasWater || hasWatermask`, so a
 `replaceGeometry` that adds or removes the watermask recompiles the tile, and
-any watermask change rebakes its atlas.
+any watermask change rebakes its atlas. `hasWater` follows the rows the last
+composite wrote: a tile recompiles when they gain their first water layer or
+lose their last.
 
 ## N:M draping: stitching and Mercator reprojection
 
@@ -762,9 +777,10 @@ and the base composite enhancer's per-slot reprojection.
 | `utils/demNoDataColor.ts` | 1 | decoder boundary → no-data underlay color for baked heatmaps |
 | `tileTexture/SlotPlanner.ts` | 3 | `planSlots()` — compact slot layout + quantization |
 | `tileTexture/TileTextureCompositor.ts` | 1, 4 | vector-scene bakes into the shared vector bake targets + raster-mosaic bakes, material cache, MRT bake |
-| `tileTexture/TileTextureCache.ts` | 4 | per-tile atlas lifecycle + dirty tracking |
+| `tileTexture/TileTextureCache.ts` | 4 | per-tile atlas and settings texture lifecycle + dirty tracking |
+| `tileTexture/layerSettings.ts` | 4 | `LayerSettingsTable` — settings texture rows + wave indices |
 | `tileTexture/types.ts` | 2 | `CompositeLayer`, `CompositeGlobals` domain model |
 | `material/enhancer/tileComposite/tileCompositeBaseEnhancer/` | 4 | shader skeleton + core uniforms + N:M Mercator reprojection |
-| `material/enhancer/tileComposite/tile{Hillshade,ElevationHeatmap,Water,Watermask}Enhancer/` | 4 | per-expression modules |
+| `material/enhancer/tileComposite/tile{Hillshade,ElevationHeatmap,Watermask}Enhancer/` | 4 | per-expression modules |
 | `material/enhancer/tileComposite/compose.ts` | 4 | enhancer chain, contributions, feature derivation |
-| `material/macro/tileShader.ts` | 5 | main TileMesh shader injections (atlas sampling) |
+| `material/macro/tileShader.ts` | 5 | main TileMesh shader injections (atlas and settings lookup) |

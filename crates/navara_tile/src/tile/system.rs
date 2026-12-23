@@ -10,7 +10,7 @@ use navara_fog::{DynamicSse, Fog};
 use navara_frame::FrameManager;
 use navara_geometry::{
     TileUvTransform, add_pole_extension, add_skirt_separate, calculate_skirt_height,
-    make_wgs84_down_dir_fn, tile_triangles_flat, uv_transform,
+    flat_tile_segments, make_wgs84_down_dir_fn, tile_triangles_flat, uv_transform,
 };
 use navara_material::{ElevationHeatmapLayerData, RasterTileInternalMaterial};
 use navara_math::{FloatType, Transform};
@@ -841,7 +841,7 @@ pub fn transfer_mesh(
             let (mut triangles, rtc_translation) = tile_triangles_flat(
                 WGS84_64,
                 &extent,
-                if is_root { 65 } else { globe.segments },
+                flat_tile_segments(&extent, globe.segments),
                 0.,
                 matches!(globe.tiling_scheme, TilingScheme::WebMercator { .. }),
             );
@@ -5862,6 +5862,60 @@ mod remesh_tests {
         assert_eq!(material.opacities, vec![0.1, 0.3]);
         assert_eq!(material.shows.len(), 2);
         assert_eq!(material.is_hillshades, vec![false, false]);
+    }
+
+    /// A flat level 1 tile, a quarter of the globe, is built finer than
+    /// `Globe::segments` (10 by default), so the globe's outline stays round.
+    #[test]
+    fn transfer_mesh_refines_a_flat_tile_that_covers_much_of_the_globe() {
+        let mut app = new_app();
+        let mut qt = TerrainTileQuadtree::new_with_linear_qt();
+        let handle = qt
+            .qt
+            .initialize_leaf((0, 0, 1), &|(x, y, z)| {
+                TerrainTile::new(TileXYZ { x, y, z }, 0., 0.)
+            })
+            .unwrap();
+        app.insert_resource(qt);
+        let rendered_tile_entity = app
+            .world_mut()
+            .spawn((
+                RenderedTile {
+                    tile_handle: handle,
+                    terrain_mesh_constructor: None,
+                    terrain_mesh_upsampler: None,
+                },
+                OrderByDistance {
+                    sse: 0.,
+                    distance: 0.,
+                },
+            ))
+            .id();
+        let mut tc = TileCacheManager::default();
+        tc.rendered_tile_caches.insert(
+            handle,
+            crate::tile::tile_cache_manager::RenderedTileCache {
+                mesh_entity: None,
+                ready_parent_tile_handle: None,
+                layer_parents: None,
+                rendered_tile_entity,
+                mesh_prepared: false,
+                needs_material_update: false,
+                prefetched: false,
+            },
+        );
+        app.insert_resource(tc);
+        app.add_systems(Update, transfer_mesh);
+        update_tiles(&mut app);
+
+        let vertices = app
+            .world_mut()
+            .query::<&Mesh>()
+            .single(app.world())
+            .unwrap()
+            .vertices;
+        let buf = app.world().resource::<BufferStore>();
+        assert_eq!(buf.get_f32(&vertices).unwrap().len(), 81 * 81 * 3);
     }
 
     /// The level a mesh was clipped from is known even when the source tile

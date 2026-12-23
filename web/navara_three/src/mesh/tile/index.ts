@@ -38,16 +38,16 @@ import { setTransform } from "../../event";
 import type { EventContext, TileHandler } from "../../event/context";
 import { applyLitOption } from "../../material";
 import { deriveCompositeFeatures } from "../../material/enhancer/tileComposite";
+import type { TileShaderFeatures } from "../../material/macro/tileShader";
 import type { CustomObject3DEventMap } from "../../object3DEvent";
 import { hiddenTileGroup } from "../../scene";
 import { texturizedVectorSlots, type TextureOptions } from "../../textures";
 import {
-  atlasUniforms,
   DEFAULT_ELEVATION_HEATMAP_LOG_BOUNDARY,
   planSlots,
-  type CompositeFeatures,
   type CompositeGlobals,
   type CompositeLayer,
+  type CompositeOutputs,
   type TileTextureCompositor,
 } from "../../tileTexture";
 import type { TileMapByHandle } from "../../type";
@@ -131,6 +131,9 @@ export class TileMesh
   };
 
   private compositor: TileTextureCompositor;
+  // What the composite pass writes for this tile's handle, shared with the
+  // mesh that replaces this one.
+  private readonly outputs: CompositeOutputs;
 
   // Bake target side length, read from the compositor (the single source of
   // truth shared with the Rust cost hints) in the constructor. Per-instance
@@ -145,6 +148,9 @@ export class TileMesh
   private reportedDrapeGpuBytes = 0;
   // Whether the frame being rendered drew this tile.
   private drawnInFrame = false;
+  // Whether the outputs held a water layer when the tile was last drawn:
+  // the water surface is compiled into its program.
+  private drawnWithWater = false;
   // The camera the tile was last drawn with (see `screenSize`).
   private renderCamera: Camera | undefined;
   // Whether the tile gave its drape memory back since it was last drawn.
@@ -178,7 +184,7 @@ export class TileMesh
     // acquire with the mesh keeps the atlas lifecycle tied to the tile and lets
     // the compositor allocate its private OrthographicCamera for this handle.
     // The atlas Textures are bound to the main shader later in initMaterial.
-    this.compositor.acquire(handle);
+    this.outputs = this.compositor.acquire(handle);
 
     this.maxTextures = textureOptions.maxTextures;
 
@@ -235,10 +241,10 @@ export class TileMesh
   }
 
   /**
-   * Report the tile's drape GPU footprint (composite atlas + baked-raster
-   * drape render targets) to the memory ledger when it changed. The atlas
-   * counts while it is allocated; it grows by the normal attachment while the
-   * tile has hillshade. Both scale with terrain subdivision past the layers'
+   * Report the tile's drape GPU footprint (composite atlas and settings
+   * texture + baked-raster drape render targets) to the memory ledger when it
+   * changed. The atlas counts while it is allocated; it grows by the normal
+   * attachment while the tile has hillshade. The footprint scales with terrain subdivision past the layers'
    * maxZoom — a cost per-source-tile accounting cannot see. The vector bake
    * targets the tiles share are fixed GPU memory
    * (`TileTextureCompositor.fixedGpuBytes`).
@@ -260,7 +266,7 @@ export class TileMesh
       return;
     }
     const bytes =
-      this.compositor.atlasGpuBytes(this.handle) +
+      this.compositor.outputsGpuBytes(this.handle) +
       this.rasterDrape.liveRenderTargetCount() * drapeRtBytes(this.drapeRtSize);
     if (bytes === this.reportedDrapeGpuBytes) return;
     this.reportedDrapeGpuBytes = bytes;
@@ -302,7 +308,19 @@ export class TileMesh
     this.vectorDrape.update();
     this.rasterDrape.update();
 
-    // MRT composite pass: bakes N source textures into the per-tile atlas.
+    this.compositeIfDirty();
+
+    // Runs in frames without a composite too: the mesh this one replaces, or
+    // is replaced by, may have run it for the outputs both draw with.
+    const hasWater = this.outputs.waves.length > 0;
+    if (hasWater !== this.drawnWithWater) {
+      this.drawnWithWater = hasWater;
+      this.material.needsUpdate = true;
+    }
+  };
+
+  /** Bake the tile's sources into its composite outputs when one changed. */
+  private compositeIfDirty() {
     // Skip building the layer snapshot entirely when nothing is dirty.
     if (!this.compositor.cache.isDirty(this.handle)) return;
     // The vector layers bake into bake targets every tile shares, so they
@@ -324,7 +342,7 @@ export class TileMesh
       this.computeFeatures().hasHillshade,
     );
     if (baked) this.reportDrapeGpuBytesIfChanged();
-  };
+  }
 
   /** How large the tile is from the camera it is drawn with: its bounding
    * sphere's radius over its distance, 1 from inside it. */
@@ -357,26 +375,14 @@ export class TileMesh
   /**
    * Feature flags for the **main** TileMesh shader (atlas-sampling side): drives
    * its program cache key and which normal/specular branches compile. Sourced
-   * from the material defines/userData, independent of the composite pass's own
-   * (layer-derived) feature set — see {@link deriveCompositeFeatures}.
+   * from the material defines and what the last composite wrote, independent of
+   * the composite pass's own (layer-derived) feature set — see
+   * {@link deriveCompositeFeatures}.
    */
-  private computeFeatures(): CompositeFeatures {
-    const ud = this.material.userData;
-    // Only slots that are still shown count: bindVectorSlots sets shows=0 when a
-    // slot loses its representative mesh but leaves the per-slot water/elevation heatmap
-    // uniforms at their previous values, so a disappeared layer would otherwise
-    // keep its shader feature (e.g. water) compiled in. Mirrors the shows gate in
-    // buildCompositeLayers.
-    const shows: number[] = ud.shows?.value ?? [];
-    const waterParams = ud.waterParams?.value as Vector2[] | undefined;
-    const elevationHeatmaps = ud.isElevationHeatmaps?.value as
-      boolean[] | undefined;
+  private computeFeatures(): TileShaderFeatures {
     return {
-      hasHillshade: ud.defines?.USE_HILLSHADE === 1,
-      hasWater: !!waterParams?.some((v, i) => v.y > 0 && shows[i] === 1),
-      hasElevationHeatmap: !!elevationHeatmaps?.some(
-        (v, i) => v === true && shows[i] === 1,
-      ),
+      hasHillshade: this.material.userData.defines?.USE_HILLSHADE === 1,
+      hasWater: this.outputs.waves.length > 0,
       hasWatermask: this.userData.watermask != null,
     };
   }
@@ -413,7 +419,6 @@ export class TileMesh
       ud.elevationRGBScalersAndBoundaries?.value ?? [];
     const elevationDecoderOffsets: Vector4[] =
       ud.elevationDecoderOffsets?.value ?? [];
-    const waterParams: Vector2[] = ud.waterParams?.value ?? [];
     const boundary = this.texturizedSceneIndexFrom;
 
     const layers: CompositeLayer[] = [];
@@ -483,7 +488,10 @@ export class TileMesh
             uvScale,
             color: colors[absSlot] ?? new Color(),
             opacity: opacities[absSlot] ?? 1,
-            water: (waterParams[absSlot]?.y ?? 0) > 0,
+            settings:
+              region === "vector"
+                ? this.vectorDrape.layerSettings(absSlot)
+                : undefined,
             reproject: slotReproject,
           });
         }
@@ -888,11 +896,10 @@ export class TileMesh
       useNormal: this.shouldUseNormal(_mat, globe),
       color: globe.color,
       maxTextures: this.maxTextures,
-      numTexturizedVector: this.numTexturizedVector,
       envMap: uniforms.tSkyEnvMap.value ?? null,
       water: uniforms.water,
       terrainExaggeration: uniforms.terrainExaggeration,
-      atlas: atlasUniforms(this.compositor.acquireOutputs(this.handle)),
+      outputs: this.outputs,
       fillQuadrants: this.fillQuadrants,
       waterMaskWaves: () => this.waterMaskWaves().waves,
       state: () => ({
@@ -1022,12 +1029,7 @@ export class TileMesh
   private setUniforms(mat: RasterTileInternalMaterial, maxTextures: number) {
     const m = this.material;
 
-    ensureTileSlotUniforms(
-      m,
-      maxTextures,
-      this.numTexturizedVector,
-      () => this.waterMaskWaves().waves,
-    );
+    ensureTileSlotUniforms(m, maxTextures);
 
     // Reset all texture properties
     for (let i = 0; i < m.userData.shows.value.length; i++) {
@@ -1130,14 +1132,12 @@ export class TileMesh
     // Hillshade exaggeration (applied during normal map sampling in shader)
     m.userData.hillshadeExaggeration.value = mat.hillshadeExaggeration;
 
-    const waterMaskWaves = this.waterMaskWaves();
-    waterMaskWaves.set({
+    this.waterMaskWaves().set({
       strength: mat.waveStrength,
       direction: mat.waveDirection,
       scale: "ocean",
       flowSpeed: mat.flowSpeed,
     });
-    m.userData.waterWaves.value[0] = waterMaskWaves.waves;
     m.userData.waterMaskExaggeration.value = mat.waveExaggeration;
 
     // The terrain layer's body color for the watermask's water.

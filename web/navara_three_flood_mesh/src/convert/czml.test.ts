@@ -5,7 +5,7 @@
  * ref: https://github.com/AnalyticalGraphicsInc/czml-writer/wiki/Packet
  * ref: https://github.com/AnalyticalGraphicsInc/czml-writer/wiki/PositionList
  */
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { sampleTimeSeriesFlood } from "../sample";
@@ -247,8 +247,8 @@ describe("convertPolygons", () => {
  * converting a position to Earth-fixed meters and back returns it.
  */
 describe("geodeticOfCartesian", () => {
-  it("inverts the Earth-fixed position of a geodetic one", () => {
-    fc.assert(
+  it("inverts the Earth-fixed position of a geodetic one", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: -180, max: 180, noNaN: true }),
         fc.double({ min: -89.9, max: 89.9, noNaN: true }),

@@ -87,6 +87,28 @@ pub(super) enum Action {
     /// features not built, then one with them built; otherwise the step is a
     /// plain zoom-out followed by two passes.
     ZoomOutToRoot,
+    /// A layer joins the source.
+    AddLayer,
+    /// A layer of the source is deleted, unless it is the only one.
+    DeleteLayer(u8),
+    /// The data an added layer needs for a built tile arrives, or the
+    /// request fails...
+    DeliverSupplement(u8),
+    FailSupplement(u8),
+    /// ...the features are built, and reported rendered.
+    ConstructSupplement(u8),
+    ReportSupplement(u8),
+    /// [`Action::Load`], then a layer joins the source over drawn tiles and
+    /// its features take one of the steps on their way per bit: a pass that
+    /// asks for the data, its arrival, a pass that starts the builds, the
+    /// builds. With `again`, another layer joins then.
+    LoadAndAddLayer {
+        steps: u8,
+        again: bool,
+    },
+    /// The data of every request arrives, and a layer joins the source while
+    /// the tiles build.
+    DeliverAndAddLayer,
     /// With a tight budget, the application sets the budget to
     /// `(6 + n % 5) / 8` of the memory the tiles in use take (outside the
     /// retention pool), then a pass runs: lowering and raising it closes the
@@ -119,6 +141,15 @@ pub(super) fn action() -> impl Strategy<Value = Action> {
         2 => (1..4u8).prop_map(Action::GlanceOverBudget),
         2 => any::<u8>().prop_map(Action::SetBudget),
         1 => Just(Action::ZoomOutToRoot),
+        2 => Just(Action::AddLayer),
+        1 => any::<u8>().prop_map(Action::DeleteLayer),
+        2 => any::<u8>().prop_map(Action::DeliverSupplement),
+        1 => any::<u8>().prop_map(Action::FailSupplement),
+        2 => any::<u8>().prop_map(Action::ConstructSupplement),
+        2 => any::<u8>().prop_map(Action::ReportSupplement),
+        2 => (0..5u8, any::<bool>())
+            .prop_map(|(steps, again)| Action::LoadAndAddLayer { steps, again }),
+        1 => Just(Action::DeliverAndAddLayer),
     ]
 }
 
@@ -280,6 +311,64 @@ impl Explorer {
                     self.report(r);
                 }
                 format!("Report{}", picked(renderable.map(|(c, _)| c)))
+            }
+            Action::AddLayer => format!("AddLayer({})", self.add_layer()),
+            Action::DeleteLayer(i) => format!("DeleteLayer({:?})", self.delete_layer(i)),
+            Action::DeliverSupplement(i) => {
+                let requests = self.supplement_requests();
+                let request = pick(requests.len(), i).map(|i| requests[i]);
+                if let Some((_, e)) = request {
+                    self.deliver_supplement(e);
+                }
+                format!("DeliverSupplement{}", picked(request.map(|(c, _)| c)))
+            }
+            Action::FailSupplement(i) => {
+                let requests = self.supplement_requests();
+                let request = pick(requests.len(), i).map(|i| requests[i]);
+                if let Some((_, e)) = request {
+                    self.fail_supplement(e);
+                }
+                format!("FailSupplement{}", picked(request.map(|(c, _)| c)))
+            }
+            Action::ConstructSupplement(i) => {
+                let unbuilt = self.unbuilt_supplements();
+                let held = pick(unbuilt.len(), i).map(|i| unbuilt[i]);
+                if let Some((c, e)) = held {
+                    self.construct_supplement(c, e);
+                }
+                format!("ConstructSupplement{}", picked(held.map(|(c, _)| c)))
+            }
+            Action::ReportSupplement(i) => {
+                let unreported = self.unreported_supplements();
+                let renderable = pick(unreported.len(), i).map(|i| unreported[i]);
+                if let Some((_, r)) = renderable {
+                    self.report(r);
+                }
+                format!("ReportSupplement{}", picked(renderable.map(|(c, _)| c)))
+            }
+            Action::DeliverAndAddLayer => {
+                self.traverse_and_check()?;
+                self.deliver_everything();
+                self.traverse_and_check()?;
+                format!("DeliverAndAddLayer({})", self.add_layer())
+            }
+            Action::LoadAndAddLayer { steps, again } => {
+                self.load_selected()?;
+                let id = self.add_layer();
+                if steps > 0 {
+                    self.traverse_and_check()?;
+                }
+                if steps > 1 {
+                    self.deliver_everything();
+                }
+                if steps > 2 {
+                    self.traverse_and_check()?;
+                }
+                if steps > 3 {
+                    self.build_everything();
+                }
+                let second = again.then(|| self.add_layer());
+                format!("LoadAndAddLayer({id}, {steps}, {second:?})")
             }
             Action::Traverse => {
                 self.traverse_and_check()?;

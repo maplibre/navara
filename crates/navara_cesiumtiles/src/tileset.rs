@@ -349,7 +349,7 @@ const IMPLICIT_TILING_EXTENSION: &str = "3DTILES_implicit_tiling";
 /// The 3D Tiles 1.0 extension that 1.1 moved into the core. On an object that
 /// carries it, it takes precedence over the core fields, as in CesiumJS:
 /// <https://github.com/CesiumGS/cesium/blob/main/packages/engine/Source/Scene/findContentMetadata.js>
-const METADATA_EXTENSION: &str = "3DTILES_metadata";
+pub(crate) const METADATA_EXTENSION: &str = "3DTILES_metadata";
 
 fn take_metadata_extension<T: DeserializeOwned>(
     extensions: &mut Option<HashMap<String, Value>>,

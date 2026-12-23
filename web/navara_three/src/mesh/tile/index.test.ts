@@ -18,6 +18,7 @@ import { CustomRenderPass } from "../../passes/CustomRenderPass";
 import { TexturizedSceneByTileCoordinates, type Scenes } from "../../scene";
 import { DrapeLineRebakeTurns } from "../../tileTexture/drapeLineScale";
 import type { CompositeLayer } from "../../tileTexture/types";
+import type { WaterWaves } from "../../water/waterState";
 
 import { TileMesh } from ".";
 
@@ -95,8 +96,9 @@ function makeTile({
   const markDirty = vi.fn((_handle: bigint, _reason: string) => {
     dirty = true;
   });
+  const outputs = { waves: [] as WaterWaves[] };
   const compositor = {
-    acquire: vi.fn(),
+    acquire: vi.fn(() => outputs),
     release: vi.fn(),
     renderVectorScenes,
     markDirty,
@@ -112,7 +114,9 @@ function makeTile({
     // The bakes and the MRT composite pass run only when dirty.
     cache: { isDirty: vi.fn(() => dirty) },
     // A tile without hillshade: color + attr attachments.
-    atlasGpuBytes: vi.fn(() => (allocated ? atlasSize * atlasSize * 4 * 2 : 0)),
+    outputsGpuBytes: vi.fn(() =>
+      allocated ? atlasSize * atlasSize * 4 * 2 : 0,
+    ),
     runCompositePassIfDirty: vi.fn(() => {
       dirty = false;
       allocated = true;
@@ -161,6 +165,7 @@ function makeTile({
     ctx,
     meshAdded,
     compositor,
+    outputs,
     texturizedScenes,
     renderVectorScenes,
     getVectorTileStates,
@@ -936,6 +941,29 @@ describe("TileMesh geometry replacement", () => {
 
     expect(tile.material.version).toBe(version);
     expect(ctx.tileTextureCompositor.markDirty).not.toHaveBeenCalled();
+  });
+});
+
+describe("TileMesh water surface", () => {
+  it("recompiles when its outputs gain their first water layer and lose their last, and not in between", () => {
+    const { tile, outputs } = makeTile();
+    const recompiles = () => {
+      const before = tile.material.version;
+      frame(tile);
+      return tile.material.version - before;
+    };
+    const waves = {} as WaterWaves;
+    frame(tile);
+
+    // The composite is clean from here on: another holder of the outputs
+    // wrote them.
+    outputs.waves.push(waves);
+    expect(recompiles()).toBe(1);
+    expect(recompiles()).toBe(0);
+    outputs.waves.push(waves);
+    expect(recompiles()).toBe(0);
+    outputs.waves.length = 0;
+    expect(recompiles()).toBe(1);
   });
 });
 

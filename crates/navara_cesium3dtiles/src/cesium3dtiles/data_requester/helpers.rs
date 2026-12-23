@@ -1,9 +1,12 @@
+use std::sync::Arc;
+
 use bevy_ecs::{component::Component, entity::Entity, system::Commands};
 use bevy_log::error;
 use navara_buffer_store::BufferStore;
 use navara_component::Priority;
 use navara_data_requester::{DataRequester, DataRequesterExtension, RequestOrder};
 use navara_parser::cesium3dtiles::tileset::SubdivisionScheme;
+use serde_json::Value;
 use url::Url;
 
 use crate::{
@@ -46,6 +49,7 @@ pub struct Cesium3dTilesSubtreeDataRequesterMarker {
     pub scheme: SubdivisionScheme,
     pub subtree_levels: u32,
     pub content_count: usize,
+    pub schema: Option<Arc<Value>>,
 }
 
 /// Spawns a data requester for every renderable content of `tile` that has
@@ -171,6 +175,7 @@ pub(crate) fn request_subtree(
         scheme: root.scheme,
         subtree_levels: root.subtree_levels,
         content_count: root.content_count(),
+        schema: root.schema.clone(),
     };
     let Some(slot) = tile.contents.first_mut() else {
         return;

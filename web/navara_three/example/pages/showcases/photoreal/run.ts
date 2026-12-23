@@ -17,9 +17,7 @@ import {
   DefaultPlugin,
   type DefaultDescriptions,
 } from "@navaramap/three-default-plugin";
-import dayjs from "dayjs";
-import timezone from "dayjs/plugin/timezone";
-import utc from "dayjs/plugin/utc";
+import { Temporal } from "temporal-polyfill";
 import { Vector2 } from "three";
 import { Pane } from "tweakpane";
 
@@ -33,9 +31,6 @@ import {
   addHidePaneKeyShortcut,
 } from "../../../helpers/control";
 import { GOOGLE_MAPS_API_KEY } from "../../../helpers/keys";
-
-dayjs.extend(utc);
-dayjs.extend(timezone);
 
 export type CustomDescriptions = DefaultDescriptions;
 
@@ -61,16 +56,22 @@ type SceneDate = {
   timezone: string; // IANA name, e.g. "America/New_York".
 };
 
-const resolveSceneDate = (date: SceneDate): Date => {
-  let dt = dayjs().tz(date.timezone);
-  if (date.year !== undefined) dt = dt.year(date.year);
-  if (date.month !== undefined) dt = dt.month(date.month - 1);
-  if (date.day !== undefined) dt = dt.date(date.day);
-  return dt
-    .hour(date.hour)
-    .minute(date.minute ?? 0)
-    .startOf("minute")
-    .toDate();
+const resolveSceneDate = ({
+  year,
+  month,
+  day,
+  hour,
+  minute,
+  timezone,
+}: SceneDate): Temporal.ZonedDateTime => {
+  const today = Temporal.Now.plainDateISO(timezone);
+  return Temporal.PlainDateTime.from({
+    year: year ?? today.year,
+    month: month ?? today.month,
+    day: day ?? today.day,
+    hour,
+    minute,
+  }).toZonedDateTime(timezone);
 };
 
 type Scene = {

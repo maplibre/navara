@@ -19,7 +19,7 @@ pub use navara_parser::mvt::{AsXYZ, PosConverter};
 pub use resolve::{
     ResolvedVectorTile, ResolvedVectorTileState, resolve_vector_tile_states, resolve_vector_tiles,
 };
-pub use source::{ReadyState, TileSource, VectorTileSource, max_feature_height};
+pub use source::{ReadyState, SupplementRequest, TileSource, VectorTileSource, max_feature_height};
 pub use source_cache::{
     CLAMP_TO_GROUND_DYNAMIC_SSE_SCALE, GEOMETRY_DYNAMIC_SSE_SCALE, SourceId, TraversalConfig,
     VectorTileSourceCache, VectorTileSourceResources,
@@ -74,7 +74,8 @@ impl Plugin for VectorTilePlugin {
         app.init_resource::<VectorTileSourceCache>().add_systems(
             Update,
             (
-                tile::system::reload_source_tiles,
+                tile::supplement::supplement_source_tiles,
+                tile::supplement::advance_supplements,
                 tile::system::update_tiles,
                 tile::system::transfer_mesh,
                 data_requester::system::filter_requestable_data_requester,

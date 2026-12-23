@@ -20,13 +20,13 @@ export function quantizeSlotCount(n: number, max: number): number {
 export type SlotBinding = {
   /** Compact index `[0, rasterCount + vectorCount)`. */
   compactSlot: number;
-  /** Absolute slot index into the TileMesh main-shader per-slot uniforms. */
+  /** Index of the slot in the tile's `userData` arrays. */
   absSlot: number;
   region: CompositeLayerRegion;
   /**
    * The active layer occupying `absSlot`, or undefined for an inactive prefix
-   * slot. The compact space is a prefix per bucket (so `winningSlot = absSlot`
-   * stays addressable), hence a quantized bucket can hold gaps.
+   * slot: the compact space is a prefix per bucket, so a quantized bucket can
+   * hold gaps.
    */
   layer: CompositeLayer | undefined;
 };
@@ -39,15 +39,14 @@ export type SlotBinding = {
 export type SlotPlan = {
   rasterCount: number;
   vectorCount: number;
-  /** `texturizedSceneIndexFrom` — boundary between raster and vector regions. */
-  boundary: number;
   slots: SlotBinding[];
 };
 
 /**
  * Flatten active layers into the compact slot layout. Raster-region layers
  * occupy compact slots `[0, rasterCount)` (absSlot = compact); vector-region
- * layers occupy `[rasterCount, total)` mapping to `boundary + offset`. Each
+ * layers occupy `[rasterCount, total)` mapping to `boundary + offset`, where
+ * `boundary` is the tile's `texturizedSceneIndexFrom`. Each
  * bucket's count is the quantized high-water mark of its active absolute slots.
  *
  * Callers pass only active layers (shown AND textured), so each bucket's
@@ -98,5 +97,5 @@ export function planSlots(
     });
   }
 
-  return { rasterCount, vectorCount, boundary, slots };
+  return { rasterCount, vectorCount, slots };
 }

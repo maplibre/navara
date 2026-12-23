@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::expectation::{INITIAL_SPOT, Outside};
 use super::explorer::{BUDGETS, Explorer, Reach};
 use super::known_bugs::KnownBugs;
-use super::scene::{Scene, TWO_CONTENTS, Volume, tileset};
+use super::scene::{LARGER_ERRORS, SMALLER_ERRORS, Scene, TWO_CONTENTS, Volume, tileset};
 use super::steps::{Step, apply_step, generate_last_b3dm_steps, generate_step};
 
 /// The seed of the PR runs; a deep run sets `PROPTEST_RNG_SEED`. Under it
@@ -241,7 +241,8 @@ fn exploration_config() -> ProptestConfig {
 
 /// Runs the exploration under `config` on the test tilesets `empty` draws,
 /// `c1` an implicit tree where `implicit`, and b3dm contents with the tiles
-/// of [`TWO_CONTENTS`] holding two where `b3dm`: fails on the first case
+/// of [`TWO_CONTENTS`] holding two where `b3dm`, and tile metadata in the
+/// subtrees, its errors `tile_metadata` times the computed ones: fails on the first case
 /// that breaks an invariant, or when too few cases reach a [`Reach`] state
 /// (the states of tiles without content, implicit tiling and b3dm contents
 /// only in the explorations that have them).
@@ -251,6 +252,7 @@ fn explore(
     empty: Empties,
     implicit: bool,
     b3dm: bool,
+    tile_metadata: Option<f64>,
 ) -> Result<(), String> {
     let min_cases = (MIN_CASES_PER_STATE * config.cases as usize / PR_CASES as usize).max(1);
     let mut runner = TestRunner::new(config);
@@ -306,15 +308,13 @@ fn explore(
                 volume,
                 empty,
                 implicit,
+                tile_metadata,
                 unsupported: None,
                 b3dm,
                 two_contents,
             };
             let reach =
                 run_case(scene, budget, masked, start, &steps).map_err(TestCaseError::fail)?;
-            if b3dm && matches!(steps.last(), Some(Step::WaitWithoutModel(_))) {
-                eprintln!("TMPDBG aur={add_under_replace} vol={volume:?} b={budget} start={start:?} past={} tail={:?} prev={:?}", reach.flags()[22], &steps[steps.len()-3..], &steps[steps.len().saturating_sub(6)..steps.len()-3]);
-            }
             let mut counts = cases_reaching.get();
             for (count, reached) in counts.iter_mut().zip(reach.flags()) {
                 *count += usize::from(reached);
@@ -377,6 +377,7 @@ fn it_should_keep_the_lifecycle_invariants_on_any_step_sequence() {
         Empties::None,
         false,
         false,
+        None,
     ) {
         panic!("{e}");
     }
@@ -392,6 +393,7 @@ fn it_should_keep_the_lifecycle_invariants_with_a_tile_without_content() {
         Empties::One,
         false,
         false,
+        None,
     ) {
         panic!("{e}");
     }
@@ -408,6 +410,24 @@ fn it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset() {
         Empties::None,
         true,
         false,
+        None,
+    ) {
+        panic!("{e}");
+    }
+}
+
+/// The same with tile metadata in the subtrees: the tiles select by the
+/// boxes and errors it gives, and a placeholder is gone through whatever
+/// the ones computed for it are.
+#[test]
+fn it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset_with_tile_metadata() {
+    if let Err(e) = explore(
+        exploration_config(),
+        KnownBugs::masked_unless_env(),
+        Empties::None,
+        true,
+        false,
+        Some(LARGER_ERRORS),
     ) {
         panic!("{e}");
     }
@@ -423,6 +443,7 @@ fn it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset_with_levels_wi
         Empties::ImplicitLevels,
         true,
         false,
+        None,
     ) {
         panic!("{e}");
     }
@@ -441,6 +462,7 @@ fn it_should_keep_the_lifecycle_invariants_with_two_contents_and_contents_withou
         Empties::None,
         false,
         true,
+        None,
     ) {
         panic!("{e}");
     }
@@ -474,6 +496,7 @@ fn it_should_fail_an_exploration_whose_cases_reach_too_few_states() {
         Empties::None,
         false,
         false,
+        None,
     )
     .unwrap_err();
     assert!(e.starts_with("fewer than 1 cases reached"), "{e}");
@@ -650,6 +673,83 @@ fn it_should_refine_past_an_empty_subtree_root_whose_contents_are_out_of_view() 
     explorer.keep_up(40).unwrap();
     let drawn = explorer.drawn_by_slot(0);
     assert!(!drawn.contains("i101"), "{drawn:?}");
+}
+
+/// A REPLACE tile stays drawn where the root tile of a child subtree is out
+/// of view, though the volume computed for its placeholder is in view:
+/// looking down at the part of `s202` that the box of `i202` in the metadata
+/// leaves out, `i101` is drawn. As in CesiumJS, which takes the visibility
+/// of a placeholder from the root tile under it:
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetTraversal.js#L200-L225>
+#[test]
+fn it_should_keep_a_replace_tile_drawn_where_only_the_placeholder_under_it_is_in_view() {
+    let scene = Scene {
+        implicit: true,
+        tile_metadata: Some(LARGER_ERRORS),
+        ..Scene::spheres(false)
+    };
+    let mut explorer = Explorer::new(scene, 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    let i101 = explorer.spec.find("i101").unwrap();
+    // `i202` lies between 0.5 and 1.5 of these half axes away along both.
+    let [h0, h1, h2] = i101.half_axes();
+    let target = i101.center() - h0 * 0.2 - h1 * 0.2;
+    let position = target + h2.normalize() * (h2.length() + 1000.);
+    explorer.look_from(position, target, h0.normalize(), 2.);
+    explorer.keep_up(40).unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    assert!(drawn.contains("i101"), "{drawn:?}");
+}
+
+/// A tile above a child subtree takes over from the tiles in the subtree by
+/// its own error, whatever the one computed for the placeholder between
+/// them, also where the subtree's root tile failed: zooming out to where
+/// `i101` meets its error and `s202` does not, `i101` is drawn again.
+#[test]
+fn it_should_hand_a_failed_subtree_root_over_to_the_tile_above_its_placeholder() {
+    let scene = Scene {
+        implicit: true,
+        tile_metadata: Some(SMALLER_ERRORS),
+        ..Scene::spheres(false)
+    };
+    let mut explorer = Explorer::new(scene, 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    explorer.fail("i202");
+    let i304 = explorer.spec.find("i304").unwrap();
+    let (target, height) = (i304.center(), i304.half_axes()[2].length());
+    let mut look_from = |distance| {
+        let position = target + navara_math::Vec3::X * (height + distance);
+        explorer.look_from(position, target, navara_math::Vec3::Z, 60.);
+        explorer.keep_up(60).unwrap();
+        explorer.drawn_by_slot(0)
+    };
+    let near = look_from(1000.);
+    assert!(near.contains("i304"), "{near:?}");
+    let far = look_from(15_000.);
+    assert!(far.contains("i101") && !far.contains("i304"), "{far:?}");
+}
+
+/// The root tile of a subtree selects by the geometric error its metadata
+/// gives, though that is larger than the one computed for its placeholder:
+/// from 150 km, `i202` meets its error under `i101`, which does not, so it
+/// is drawn and the tiles under it are not loaded.
+#[test]
+fn it_should_select_a_subtree_root_by_an_error_larger_than_its_placeholders() {
+    let scene = Scene {
+        implicit: true,
+        tile_metadata: Some(LARGER_ERRORS),
+        ..Scene::spheres(false)
+    };
+    let mut explorer = Explorer::new(scene, 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    let target = explorer.spec.find("i202").unwrap().center();
+    let position = target + navara_math::Vec3::X * 150_000.;
+    explorer.look_from(position, target, navara_math::Vec3::Z, 60.);
+    explorer.keep_up(40).unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    assert!(drawn.contains("i202"), "{drawn:?}");
+    let (_, loaded) = &explorer.loaded_by_layer()[0];
+    assert!(!loaded.contains("i304"), "{loaded:?}");
 }
 
 /// A REPLACE tile stays drawn while the subtree of a child placeholder has

@@ -125,6 +125,29 @@ describe("convertRasters from CSV", () => {
     expect(at(139.0015, 35.0005)).toBeUndefined();
   });
 
+  it("names the time of two rows that share a cell, to the millisecond", async () => {
+    // 1.5 ms: a step of the model need not be a whole millisecond.
+    await expect(
+      convertRasters({
+        inputs: [
+          csv("flood_1.csv", [
+            "lng,lat,level",
+            "139.0005,35.0005,1",
+            "139.0015,35.0015,1",
+            "139.0005,35.0005,2",
+          ]),
+        ],
+        output: new Map(),
+        center: ["lng", "lat"],
+        level: "level",
+        timePattern: /_(\d+)\.csv$/,
+        timeUnit: 0.0015,
+        epoch: new Date("2024-01-02T03:04:05Z"),
+        datum: new Ellipsoid(),
+      }),
+    ).rejects.toThrow("at 2024-01-02T03:04:05.001Z.");
+  });
+
   it("stores two properties renamed from one column, each with its value", async () => {
     const store = new Map<string, Uint8Array>();
     await convertRasters({

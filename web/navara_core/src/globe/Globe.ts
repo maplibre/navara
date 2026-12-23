@@ -87,7 +87,7 @@ export class Globe implements Omit<
   }
 
   get segments(): number {
-    return this.handler.getSegments() ?? 64;
+    return this.handler.getSegments() ?? 10;
   }
   set segments(value: number) {
     this.handler.setSegments(value);

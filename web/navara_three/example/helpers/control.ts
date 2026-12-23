@@ -1,17 +1,19 @@
 import type ThreeView from "@navaramap/three";
-import dayjs, { type Dayjs } from "dayjs";
-import timezone from "dayjs/plugin/timezone";
-import utc from "dayjs/plugin/utc";
+import { Temporal } from "temporal-polyfill";
 import type { InputBindingApi, Pane } from "tweakpane";
-
-dayjs.extend(utc);
-dayjs.extend(timezone);
 
 export const DEFAULT_TIME_ZONE = "Asia/Tokyo";
 
+const toZoned = (date: Date, zone: string) =>
+  Temporal.Instant.fromEpochMilliseconds(date.getTime()).toZonedDateTimeISO(
+    zone,
+  );
+
+const toDate = (time: Temporal.ZonedDateTime) =>
+  new Date(time.epochMilliseconds);
+
 // Returns a new Date set to `hours:minutes` wall-clock time in the given IANA
-// zone, on the same calendar day the input falls on in that zone. DST
-// transitions are handled by the dayjs timezone plugin.
+// zone, on the given month and day of the year the input falls on in that zone.
 export const atZoneDate = (
   dateObj: Date,
   {
@@ -27,25 +29,21 @@ export const atZoneDate = (
   },
   zone: string = DEFAULT_TIME_ZONE,
 ): Date =>
-  dayjs(dateObj)
-    .tz(zone)
-    .month(month - 1)
-    .date(date)
-    .hour(hours)
-    .minute(minutes)
-    .startOf("minute")
-    .toDate();
+  toDate(
+    toZoned(dateObj, zone)
+      .with({ month, day: date })
+      .withPlainTime({ hour: hours, minute: minutes }),
+  );
 
 // Returns a new Date set to `hours:minutes` wall-clock time in the given IANA
-// zone, on the same calendar day the input falls on in that zone. DST
-// transitions are handled by the dayjs timezone plugin.
+// zone, on the same calendar day the input falls on in that zone.
 export const atZoneTime = (
   date: Date,
   hours: number,
   minutes = 0,
   zone: string = DEFAULT_TIME_ZONE,
 ): Date =>
-  dayjs(date).tz(zone).hour(hours).minute(minutes).startOf("minute").toDate();
+  toDate(toZoned(date, zone).withPlainTime({ hour: hours, minute: minutes }));
 
 export const addDateControl = (
   view: ThreeView,
@@ -53,20 +51,21 @@ export const addDateControl = (
   initialDate?: Date,
   zone: string = DEFAULT_TIME_ZONE,
 ) => {
-  let dt: Dayjs = dayjs(initialDate ?? new Date()).tz(zone);
-  if (!initialDate) dt = dt.hour(8).startOf("hour");
+  let dt = initialDate
+    ? toZoned(initialDate, zone)
+    : Temporal.Now.zonedDateTimeISO(zone).withPlainTime({ hour: 8 });
 
-  const apply = (next: Dayjs) => {
+  const apply = (next: Temporal.ZonedDateTime) => {
     dt = next;
-    view.atmosphere.date = dt.toDate();
+    view.atmosphere.date = dt;
   };
   apply(dt);
 
   const PARAMS = {
-    year: dt.year(),
-    month: dt.month() + 1,
-    hour: dt.hour(),
-    minutesOfDay: dt.hour() * 60 + dt.minute(),
+    year: dt.year,
+    month: dt.month,
+    hour: dt.hour,
+    minutesOfDay: dt.hour * 60 + dt.minute,
     animation: false,
   };
 
@@ -74,13 +73,13 @@ export const addDateControl = (
 
   folder
     .addBinding(PARAMS, "year", { min: 1900, max: PARAMS.year, step: 1 })
-    .on("change", (v) => apply(dt.year(v.value)));
+    .on("change", (v) => apply(dt.with({ year: v.value })));
   folder
     .addBinding(PARAMS, "month", { min: 1, max: 12, step: 1 })
-    .on("change", (v) => apply(dt.month(v.value - 1)));
+    .on("change", (v) => apply(dt.with({ month: v.value })));
   folder
     .addBinding(PARAMS, "hour", { min: 0, max: 23, step: 1 })
-    .on("change", (v) => apply(dt.hour(v.value)));
+    .on("change", (v) => apply(dt.with({ hour: v.value })));
 
   const maxMinutesOfDay = 24 * 60;
   const minutesOfDay = folder
@@ -90,7 +89,14 @@ export const addDateControl = (
       step: 1,
     })
     .on("change", (v) =>
-      apply(dt.hour(Math.floor(v.value / 60)).minute(v.value % 60)),
+      // Added to the date's wall clock, so 24:00 is the next day's 0:00.
+      apply(
+        dt
+          .toPlainDate()
+          .toPlainDateTime()
+          .add({ minutes: v.value })
+          .toZonedDateTime(zone),
+      ),
     );
   let animationId: number | undefined;
   folder.addBinding(PARAMS, "animation").on("change", (v) => {

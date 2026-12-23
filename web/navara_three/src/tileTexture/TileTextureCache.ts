@@ -1,5 +1,6 @@
 import type { TileHandle } from "@navaramap/core";
 
+import { LayerSettingsTable } from "./layerSettings";
 import type {
   AtlasFactory,
   CacheEntry,
@@ -87,6 +88,7 @@ export class TileTextureCache {
     }
     if (entry.refCount <= 0) {
       if (entry.atlas) this.recycle(entry.atlas);
+      entry.settings.dispose();
       this.entries.delete(handle);
     }
   }
@@ -130,6 +132,7 @@ export class TileTextureCache {
     if (!entry.atlas) return true;
     this.recycle(entry.atlas);
     entry.atlas = null;
+    entry.settings.dispose();
     for (const reason of INITIAL_DIRTY_REASONS) entry.dirty.add(reason);
     return true;
   }
@@ -144,6 +147,7 @@ export class TileTextureCache {
     if (!entry?.atlas) return;
     this.recycle(entry.atlas);
     entry.atlas = null;
+    entry.settings.dispose();
   }
 
   /**
@@ -190,16 +194,6 @@ export class TileTextureCache {
     return this.entries.get(handle);
   }
 
-  /**
-   * Return the outputs for a handle that was already acquired. Unlike
-   * acquire(), does NOT touch the refcount — use this from places that just
-   * need to bind the atlas textures (e.g. TileMesh.initMaterial after the
-   * constructor already acquired the entry).
-   */
-  getOutputs(handle: TileHandle): CompositeOutputs | undefined {
-    return this.entries.get(handle)?.outputs;
-  }
-
   /** Iterate all live entries. Used by compositor.update(). */
   entriesIter(): IterableIterator<CacheEntry> {
     return this.entries.values();
@@ -224,6 +218,7 @@ export class TileTextureCache {
         );
       }
       entry.atlas?.dispose();
+      entry.settings.dispose();
     }
     this.entries.clear();
     for (const atlas of this.pool) {
@@ -244,9 +239,11 @@ const INITIAL_DIRTY_REASONS: readonly DirtyReason[] = [
 /** A fresh entry with no atlas, dirty in every category. Its outputs read the
  * entry's current atlas, so they follow every `prepareAtlasForBake` swap. */
 function createEntry(handle: TileHandle): CacheEntry {
+  const settings = new LayerSettingsTable();
   const entry: CacheEntry = {
     handle,
     atlas: null,
+    settings,
     outputs: {
       get color() {
         return entry.atlas?.color ?? null;
@@ -257,6 +254,10 @@ function createEntry(handle: TileHandle): CacheEntry {
       get normal() {
         return entry.atlas?.normal ?? null;
       },
+      get settings() {
+        return settings.texture;
+      },
+      waves: settings.waves,
     },
     refCount: 0,
     dirty: new Set(INITIAL_DIRTY_REASONS),

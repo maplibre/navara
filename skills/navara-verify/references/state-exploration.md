@@ -159,6 +159,9 @@ hold. Use it for the properties and explorations of TypeScript code
   `seed: Number(process.env.FC_SEED ?? PR_SEED)`,
   `numRuns: Number(process.env.FC_NUM_RUNS ?? 128)`. A deep run sets
   `FC_NUM_RUNS` (and a random `FC_SEED`) the way `PROPTEST_CASES` does.
+- **Await `fc.assert`,** also with a synchronous predicate: it returns a
+  promise. Without the `await` the test itself passes, and a failure shows
+  only as an unhandled rejection of the run.
 - **End with the reachability check** in the same test, after `fc.assert`
   returns, from counts the property recorded per state (step 5).
 - **Nothing is saved for you.** A failure prints the seed, the `path` and

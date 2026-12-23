@@ -152,6 +152,113 @@ const implicitBesideExplicit = `data:application/json,${encodeURIComponent(
   }),
 )}`;
 
+/**
+ * Two tiles, BatchedColors and one whose region is on the other side of the
+ * globe, across the antimeridian, so out of view.
+ */
+const antimeridianRegion = `data:application/json,${encodeURIComponent(
+  JSON.stringify({
+    asset: { version: "1.1" },
+    geometricError: 1000,
+    root: {
+      boundingVolume: {
+        region: [-1.31973, 0.69883, -1.31963, 0.69892, 0, 88],
+      },
+      geometricError: 500,
+      refine: "ADD",
+      children: [
+        {
+          boundingVolume: {
+            region: [
+              -1.3197004795898053, 0.6988582109, -1.3196595204101946,
+              0.6988897891, 0, 20,
+            ],
+          },
+          geometricError: 0,
+          content: {
+            uri: `${CESIUM_SPECS}/Batched/BatchedColors/batchedColors.b3dm`,
+          },
+        },
+        {
+          boundingVolume: { region: [3.1, 0.6, -3.1, 0.8, 0, 88] },
+          geometricError: 0,
+          content: {
+            uri: `${CESIUM_SPECS}/Batched/BatchedWithBatchTable/batchedWithBatchTable.b3dm`,
+          },
+        },
+      ],
+    },
+  }),
+)}`;
+
+/**
+ * ImplicitTileset (1.1) with its URIs made absolute and a subtree whose tile
+ * metadata gives every tile a geometric error of 0, so that the root's
+ * children are not needed.
+ */
+const implicitWithTileMetadata = `data:application/json,${encodeURIComponent(
+  JSON.stringify({
+    asset: { version: "1.1" },
+    schema: {
+      id: "errors",
+      classes: {
+        tile: {
+          properties: {
+            error: {
+              type: "SCALAR",
+              componentType: "UINT8",
+              semantic: "TILE_GEOMETRIC_ERROR",
+            },
+          },
+        },
+      },
+    },
+    geometricError: 240,
+    root: {
+      boundingVolume: {
+        region: [
+          -1.3197209591796106, 0.6988424218, -1.3196390408203893, 0.6989055782,
+          0, 88,
+        ],
+      },
+      geometricError: 70,
+      refine: "ADD",
+      content: {
+        uri: `${CESIUM_SPECS}/Implicit/ImplicitTileset/content/{level}/{x}/{y}.b3dm`,
+      },
+      implicitTiling: {
+        subdivisionScheme: "QUADTREE",
+        subtreeLevels: 2,
+        availableLevels: 2,
+        subtrees: {
+          uri: `data:application/json,${encodeURIComponent(
+            JSON.stringify({
+              buffers: [
+                {
+                  uri: "data:application/octet-stream;base64,AAAAAAA=",
+                  byteLength: 5,
+                },
+              ],
+              bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 5 }],
+              tileAvailability: { constant: 1 },
+              contentAvailability: [{ constant: 1 }],
+              childSubtreeAvailability: { constant: 0 },
+              propertyTables: [
+                {
+                  class: "tile",
+                  count: 5,
+                  properties: { error: { values: 0 } },
+                },
+              ],
+              tileMetadata: 0,
+            }),
+          )}`,
+        },
+      },
+    },
+  }),
+)}`;
+
 export const DATASETS: Dataset[] = [
   ...specs("Batched", [
     "BatchedColors",
@@ -371,6 +478,20 @@ export const DATASETS: Dataset[] = [
     url: implicitBesideExplicit,
     expect: "renders",
     note: "An implicit tile beside an explicit one: both render",
+  },
+  {
+    group: "Implicit",
+    name: "Implicit with tile metadata",
+    url: implicitWithTileMetadata,
+    expect: "renders",
+    note: "Subtree metadata gives a geometric error of 0: only the root's content loads, 1 feature set where ImplicitTileset has 5",
+  },
+  {
+    group: "Bounding volumes",
+    name: "Region across the antimeridian",
+    url: antimeridianRegion,
+    expect: "renders",
+    note: "The second tile's region is across the antimeridian, out of view: only batchedColors.b3dm loads, 1 feature set",
   },
   ...(["SparseImplicitQuadtree", "SparseImplicitOctree"] as const).map(
     (name): Dataset => ({

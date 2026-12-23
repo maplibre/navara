@@ -38,7 +38,7 @@
  */
 import type ThreeView from "@navaramap/three";
 import type { MotionBinding, ViewContext } from "@navaramap/three";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   AnimationClip,
   BoxGeometry,
@@ -461,7 +461,7 @@ it("keeps the groups' phases, poses and drawing through any sequence of app acti
   const numRuns = Number(process.env.FC_NUM_RUNS ?? 128);
   await fc.assert(
     // Each case starts bound: every rule but drawsOneWay needs a bind.
-    fc.asyncProperty(
+    fc.property(
       fc
         .tuple(
           fc.integer({ min: 1, max: 6 }),

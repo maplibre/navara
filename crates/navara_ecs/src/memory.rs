@@ -136,9 +136,9 @@ impl App {
     }
 
     /// Updates a terrain tile's drape GPU footprint, measured on the JS side
-    /// where the `WebGLRenderTarget`s are lazily allocated (the composite atlas
-    /// once the tile is rendered, plus one per live clamp-to-ground vector
-    /// layer draped onto this tile). Preserves the
+    /// where the textures are lazily allocated (the composite atlas and its
+    /// settings texture once the tile is rendered, plus one render target per
+    /// baked raster layer on Geographic terrain). Preserves the
     /// mesh geometry estimate and re-derives `TileCost.gpu_est = geometry +
     /// drape`, so the memory ledger tracks drape memory that scales with terrain
     /// subdivision past the vector `maxZoom`. No-op if the tile was already

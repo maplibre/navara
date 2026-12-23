@@ -17,7 +17,8 @@ pub struct Globe {
     /// the source's `max_sse` (or this value for clamp-to-ground features).
     pub max_sse: f32,
 
-    /// Number of segments for mesh tessellation.
+    /// Fewest segments per side of a flat tile's mesh; a low-zoom tile gets
+    /// more (`navara_geometry::flat_tile_segments`).
     /// Used by RasterMaterial.
     /// TerrainMaterial maintains individual segment control.
     pub segments: usize,

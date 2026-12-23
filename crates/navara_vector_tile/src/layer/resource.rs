@@ -44,7 +44,7 @@ impl LayerResources {
         layer_id: &LayerId,
         commands: &mut Commands,
         qts: &mut Query<&mut VectorTileQuadtree>,
-        tc: &Query<&TileCacheManager>,
+        tc: &mut Query<&mut TileCacheManager>,
         features: &Query<(&FeatureId, &LayerId)>,
         batched_features: &Query<&BatchedFeature>,
         rendered_tiles: &mut Query<&mut RenderedTile>,
@@ -60,7 +60,14 @@ impl LayerResources {
         };
 
         // Source not found - treat as if we're the only layer from rendered tiles
-        if let Ok(tc_ref) = tc.get(self.tile_cache_manager) {
+        if let Ok(mut tc_ref) = tc.get_mut(self.tile_cache_manager) {
+            tc_ref.supplements.remove_layer(
+                commands,
+                layer_id,
+                rendered_tiles,
+                features,
+                batched_features,
+            );
             for rendered_tile_entity in tc_ref.rendered_tile_caches.values() {
                 if let Ok(mut rendered_tile) = rendered_tiles.get_mut(*rendered_tile_entity) {
                     rendered_tile.destroy_features_for_layer(

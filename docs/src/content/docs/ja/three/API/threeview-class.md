@@ -189,9 +189,11 @@ const view = new ThreeView({
 export type AtmosphereOptions = {
   atmosphereAssetsUrl?: string; // 大気アセットファイルの URL
   stbnUrl?: string; // STBNテクスチャの URL
-  date?: Date; // 太陽・月の位置計算に使用する日時
+  date?: TimeInput; // 太陽・月の位置計算に使用する日時
 };
 ```
+
+`date` には [`TimeInput`](../../../three/api/types/#timeinput)（`Date`、Unix エポックからのミリ秒、`Temporal` の瞬間）を渡せます。 :since[0.4.1]
 
 **Example:**
 
@@ -532,7 +534,7 @@ SSE 乗数の範囲は実行時にも [`setSseMultiplierRange()`](../threeview-f
 ```typescript
 type GlobeOptions = {
   maxSse?: number; // LOD 計算のためのスクリーンスペースエラー閾値（初期化時のみ）
-  segments?: number; // メッシュテッセレーションのセグメント数（初期化時のみ）
+  segments?: number; // タイルのメッシュの 1 辺を分割する最小の数（初期化時のみ）
   color?: Color; // 地球表面の基本色
   hideUnderground?: boolean; // 地下のジオメトリを非表示にするかどうか
   shouldComputeNormalFromVertex?: boolean; // 頂点位置から法線を計算するかどうか（初期化時のみ）

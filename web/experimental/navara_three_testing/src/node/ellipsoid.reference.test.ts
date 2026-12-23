@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import proj4 from "proj4";
 import { describe, expect, it } from "vitest";
 
@@ -44,8 +44,8 @@ const runs = { numRuns: 2000 };
 const SLOW = { timeout: 30_000 };
 
 describe("ellipsoid against proj4", () => {
-  it("toEcef matches the geocentric conversion", () => {
-    fc.assert(
+  it("toEcef matches the geocentric conversion", async () => {
+    await fc.assert(
       fc.property(lng, lat, height, (x, y, h) => {
         const e = toEcef(x, y, h);
         const r = refEcef(x, y, h);
@@ -55,8 +55,8 @@ describe("ellipsoid against proj4", () => {
     );
   });
 
-  it("geodeticHeight matches the inverse conversion", () => {
-    fc.assert(
+  it("geodeticHeight matches the inverse conversion", async () => {
+    await fc.assert(
       fc.property(lng, lat, height, (x, y, h) => {
         const p = refEcef(x, y, h);
         expect(Math.abs(geodeticHeight(p) - refHeight(p))).toBeLessThanOrEqual(
@@ -76,8 +76,8 @@ describe("ellipsoid against proj4", () => {
   it(
     "hitEllipsoid lands on the surface before the target it aims at",
     SLOW,
-    () => {
-      fc.assert(
+    async () => {
+      await fc.assert(
         fc.property(lng, lat, height, lng, lat, (x, y, h, tx, ty) => {
           fc.pre(h > 1);
           const o = refEcef(x, y, h);
@@ -94,8 +94,8 @@ describe("ellipsoid against proj4", () => {
     },
   );
 
-  it("hitEllipsoid misses rays leaving the tangent plane", SLOW, () => {
-    fc.assert(
+  it("hitEllipsoid misses rays leaving the tangent plane", SLOW, async () => {
+    await fc.assert(
       fc.property(lng, lat, height, dir, (x, y, h, d) => {
         fc.pre(h > 1);
         // The ellipsoid lies behind the tangent plane at the foot point,
@@ -114,11 +114,11 @@ describe("ellipsoid against proj4", () => {
     );
   });
 
-  it("hitEllipsoid misses lines outside the bounding sphere", () => {
+  it("hitEllipsoid misses lines outside the bounding sphere", async () => {
     // Above 30 km every point is farther than `a` from the center.
     const high = fc.double({ min: 30_000, max: 1e8, noNaN: true });
     const along = fc.double({ min: -1e8, max: 1e8, noNaN: true });
-    fc.assert(
+    await fc.assert(
       fc.property(lng, lat, high, dir, along, (x, y, h, d, k) => {
         // `c` is the line's closest point to the center.
         const c = refEcef(x, y, h);

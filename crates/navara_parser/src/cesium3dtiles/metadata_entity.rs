@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Number, Value};
 
-use super::property_table::transform_component;
+use navara_cesiumtiles::metadata_value::transform_component;
 
 /// Returns `{ "class": class, "properties": { .. } }` with each value in its
 /// final form: `normalized`, `offset` and `scale` applied, a `noData` value

@@ -28,6 +28,15 @@ pub enum ReadyState {
     Pending,
 }
 
+/// The answer to [`VectorTileSource::request_supplement`].
+pub enum SupplementRequest {
+    /// This entity requests the data.
+    Requested(Entity),
+    /// The source does not know yet where the data is: ask again.
+    Locating,
+    NoData,
+}
+
 /// Trait for providing tile data from different sources (MVT, GeoJSON, etc.).
 #[allow(clippy::too_many_arguments)]
 pub trait VectorTileSource: Send + Sync + 'static {
@@ -49,7 +58,25 @@ pub trait VectorTileSource: Send + Sync + 'static {
         priority: Priority,
     ) -> bool;
 
-    /// Construct geometry entities from tile data.
+    /// Requests the data of an already built `tile` once more, for the
+    /// features of a layer that joined the source
+    /// (`tile::supplement`). The tile's own requester, which
+    /// [`Self::ready_state`] reads, is left as it is. A source of a single
+    /// layer is never asked.
+    fn request_supplement(
+        &mut self,
+        _commands: &mut Commands,
+        _tile: &VectorTile,
+        _handle: TileHandle,
+        _buf: &mut BufferStore,
+        _data_manager: &mut DataManager,
+        _priority: Priority,
+    ) -> SupplementRequest {
+        SupplementRequest::NoData
+    }
+
+    /// Construct geometry entities from tile data, for the layers of the
+    /// source in `only_layers`, or all of them.
     /// Returns entity IDs of spawned feature entities, or None if no features.
     fn construct_geometry(
         &mut self,
@@ -61,6 +88,7 @@ pub trait VectorTileSource: Send + Sync + 'static {
         rendered_tile: Entity,
         order: &OrderByDistance,
         data_requester: Option<&DataRequester>,
+        only_layers: Option<&[String]>,
     ) -> Option<Vec<Entity>>;
 
     /// Check tile readiness. Each source defines its own logic:

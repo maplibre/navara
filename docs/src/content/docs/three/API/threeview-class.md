@@ -189,9 +189,11 @@ const view = new ThreeView({
 export type AtmosphereOptions = {
   atmosphereAssetsUrl?: string; // URL for atmosphere asset files
   stbnUrl?: string; // URL for STBN textures
-  date?: Date; // Date and time used for sun/moon position calculations
+  date?: TimeInput; // Date and time used for sun/moon position calculations
 };
 ```
+
+`date` takes a [`TimeInput`](../../../three/api/types/#timeinput): a `Date`, milliseconds since the Unix epoch, or a `Temporal` instant. :since[0.4.1]
 
 **Example:**
 
@@ -532,7 +534,7 @@ The SSE multiplier range can also be changed at runtime via [`setSseMultiplierRa
 ```typescript
 type GlobeOptions = {
   maxSse?: number; // Screen space error threshold for LOD calculations (initialization only)
-  segments?: number; // Number of segments for mesh tessellation (initialization only)
+  segments?: number; // Minimum number of segments per side of a tile's mesh (initialization only)
   color?: Color; // Base color of the globe surface
   hideUnderground?: boolean; // Whether to hide underground geometry
   shouldComputeNormalFromVertex?: boolean; // Whether to compute normals from vertex positions (initialization only)

@@ -80,6 +80,12 @@ impl VectorTileGpuCost {
         }
     }
 
+    /// Takes over the terms of features that move to this tile.
+    pub fn absorb(&mut self, other: Self) {
+        self.geometry = self.geometry.saturating_add(other.geometry);
+        self.js_measured.extend(other.js_measured);
+    }
+
     pub fn total(&self) -> u64 {
         self.js_measured
             .values()
