@@ -40,12 +40,6 @@ pub fn append_flatten_vec3(a: &mut Vec<f64>, b: &Vec3) {
     a.append(&mut b.to_array().to_vec());
 }
 
-pub fn append_flatten_vec3_with_index(a: &mut [f32], b: &Vec3, i: usize) {
-    a[i] = b.x as f32;
-    a[i + 1] = b.y as f32;
-    a[i + 2] = b.z as f32;
-}
-
 pub fn unpack_flatten_vec3(v: &[f64], i: usize) -> Vec3 {
     Vec3::new(v[i], v[i + 1], v[i + 2])
 }

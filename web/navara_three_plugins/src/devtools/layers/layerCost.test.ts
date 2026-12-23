@@ -2,6 +2,7 @@ import type { ViewContext } from "@navaramap/three";
 import {
   BufferGeometry,
   Group,
+  InstancedBufferGeometry,
   Mesh,
   MeshBasicMaterial,
   Scene,
@@ -48,6 +49,15 @@ describe("collectLayerCosts", () => {
     const globe = collectLayerCosts(ctx).get("(terrain tiles)");
 
     expect(globe?.textureBytes).toBe(rgba(16) + rgba(8));
+  });
+
+  it("counts the triangles of every instance of an instanced geometry", () => {
+    const geometry = new InstancedBufferGeometry();
+    geometry.setIndex([0, 1, 2, 0, 2, 3]);
+    geometry.instanceCount = 5;
+    const ctx = contextWithGlobe(new Mesh(geometry, new MeshBasicMaterial()));
+
+    expect(collectLayerCosts(ctx).get("(terrain tiles)")?.triangles).toBe(10);
   });
 
   it("counts nothing for a tile that released its drape memory", () => {

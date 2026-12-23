@@ -6,18 +6,10 @@ export class ConstructedPolylineGeometryLike {
   extent: ExtentRadianF32Like | undefined;
   position: Float32Array;
   position_size: number;
-  position_high: Float32Array | undefined;
-  position_high_size: number | undefined;
-  position_low: Float32Array | undefined;
-  position_low_size: number | undefined;
-  start: Float32Array | undefined;
-  start_size: number | undefined;
   start_high: Float32Array | undefined;
   start_high_size: number | undefined;
   start_low: Float32Array | undefined;
   start_low_size: number | undefined;
-  forward_offset: Float32Array | undefined;
-  forward_offset_size: number | undefined;
   end_high: Float32Array | undefined;
   end_high_size: number | undefined;
   end_low: Float32Array | undefined;
@@ -36,9 +28,9 @@ export class ConstructedPolylineGeometryLike {
   line_segments: Float32Array | undefined;
   line_distance_and_ends: Float32Array | undefined;
   /**
-   * Where each vertex lies along the whole line, as a fraction of its length:
-   * one value per vertex for a flat line, the progress at the segment's start
-   * and end for a volume line. Undefined when the line's progress is unknown.
+   * Where the line's parts lie along the whole line, as a fraction of its
+   * length: one value per vertex for a flat line, the progress at the start
+   * and end of each segment for a volume line. Undefined when the line's progress is unknown.
    */
   line_progress: Float32Array | undefined;
   line_progress_size: number | undefined;
@@ -55,18 +47,10 @@ export class ConstructedPolylineGeometryLike {
     // Need to make a slice to avoid memory leak due to it's transferred.
     this.position = t.position().slice();
     this.position_size = t.position_size();
-    this.position_high = t.position_high()?.slice();
-    this.position_high_size = t.position_high_size();
-    this.position_low = t.position_low()?.slice();
-    this.position_low_size = t.position_low_size();
-    this.start = t.start()?.slice();
-    this.start_size = t.start_size();
     this.start_high = t.start_high()?.slice();
     this.start_high_size = t.start_high_size();
     this.start_low = t.start_low()?.slice();
     this.start_low_size = t.start_low_size();
-    this.forward_offset = t.forward_offset()?.slice();
-    this.forward_offset_size = t.forward_offset_size();
     this.end_high = t.end_high()?.slice();
     this.end_high_size = t.end_high_size();
     this.end_low = t.end_low()?.slice();

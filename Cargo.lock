@@ -2112,6 +2112,7 @@ dependencies = [
  "navara_buffer_store",
  "navara_core",
  "navara_math",
+ "proptest",
  "radians",
  "rustc-hash 2.1.5",
  "serde",

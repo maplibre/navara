@@ -158,11 +158,10 @@ const BATCH_VALUES: [BatchedAttributeName, number | number[] | boolean][] = [
 function batchEveryAttribute(
   material: Material,
   support: BatchTextureSupport,
-  omits: readonly BatchedAttributeName[] = [],
 ): void {
   initBatchedMaterial(material, { ...support, batchLength: 2 });
   for (const [name, value] of BATCH_VALUES) {
-    if (!omits.includes(name)) updateBatchAttribute(material, 0, name, value);
+    updateBatchAttribute(material, 0, name, value);
   }
   // Otherwise the case would compile the unbatched program again.
   if (!material.userData.defines?.USE_BATCH_TEXTURE) {
@@ -266,7 +265,7 @@ describe.each(Object.entries(DEPTH_MODES))("%s depth", (_, mode) => {
             describe.each(variantsOf(shaderName))("%s", (_, variant) => {
               it.skipIf(!target).each(casesOf(cases))(
                 "$name",
-                ({ props, batchSupport, batchOmits }) => {
+                ({ props, batchSupport }) => {
                   if (!target) return;
                   const material = new MaterialClass();
                   const enhancer = createEnhancer(material);
@@ -281,7 +280,7 @@ describe.each(Object.entries(DEPTH_MODES))("%s depth", (_, mode) => {
                     enhancer.programCacheKey();
                   material.onBeforeCompile = enhancer.transformShader;
                   if (batchSupport) {
-                    batchEveryAttribute(material, batchSupport, batchOmits);
+                    batchEveryAttribute(material, batchSupport);
                   }
                   expect(compile(target, variant(material))).toBe("");
                 },

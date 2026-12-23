@@ -1,5 +1,10 @@
 import type { PolylineMaterial } from "@navaramap/engine";
-import { BufferAttribute, DataTexture } from "three";
+import {
+  BufferAttribute,
+  DataTexture,
+  InstancedBufferAttribute,
+  InstancedBufferGeometry,
+} from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -292,6 +297,81 @@ describe("PolylineMesh gradient", () => {
     fresh().mesh._update(materialWithGradient(stops), true);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toContain("lineMetrics: true");
+  });
+});
+
+describe("PolylineMesh volume geometry", () => {
+  /** What the worker sends for a volume line of `segments` segments. */
+  const initVolume = (segments: number) => {
+    const { mesh } = drapedPolyline();
+    const arrays: (Float32Array | Uint32Array)[] = [];
+    const add = (array: Float32Array | Uint32Array, size: number) => ({
+      data: arrays.push(array) - 1,
+      size,
+    });
+    const floats = (size: number) =>
+      add(new Float32Array(segments * size), size);
+    const take = (handle: number) => arrays[handle];
+    Object.assign(mesh.ctx, { buf: { removeF32: take, removeU32: take } });
+    const result = (
+      mesh as unknown as {
+        initGeometry: (m: unknown) => { success: boolean; useRTE: boolean };
+      }
+    ).initGeometry({
+      geometry: {
+        position: add(new Float32Array(24), 3),
+        indices: add(new Uint32Array(36), 1).data,
+        start_high: floats(3),
+        start_low: floats(3),
+        end_high: floats(3),
+        end_low: floats(3),
+        start_normal_and_length_high: floats(4),
+        end_normal_and_segment_length: floats(4),
+        right_normal_and_line_length: floats(4),
+        batch_ids: floats(1),
+        batch_index: add(new Uint32Array(segments), 1),
+        line_progress: floats(2),
+      },
+    });
+    return { mesh, result };
+  };
+
+  it("stores 104 bytes per segment and one box", () => {
+    const { mesh, result } = initVolume(3);
+
+    expect(result).toEqual({ success: true, useRTE: true });
+    const geometry = mesh.geometry as unknown as InstancedBufferGeometry;
+    expect(geometry).toBeInstanceOf(InstancedBufferGeometry);
+    expect(geometry.instanceCount).toBe(3);
+    const perSegment = Object.values(geometry.attributes).filter(
+      (attribute) => attribute instanceof InstancedBufferAttribute,
+    );
+    const bytes = perSegment.reduce((sum, a) => sum + a.array.byteLength, 0);
+    expect(bytes).toBe(3 * 104);
+    expect(Object.keys(geometry.attributes)).toHaveLength(
+      perSegment.length + 1,
+    );
+    expect(geometry.attributes.position.count).toBe(8);
+  });
+
+  it("attaches a gradient's progress per segment", () => {
+    const { mesh } = initVolume(3);
+
+    mesh._update(
+      {
+        gradient: [
+          { progress: 0, color: 0xff0000 },
+          { progress: 1, color: 0x0000ff },
+        ],
+        width: 6,
+        maxWidth: 1000,
+      } as unknown as PolylineMaterial,
+      true,
+    );
+
+    const progress = mesh.geometry.getAttribute("nvr_lineProgress");
+    expect(progress).toBeInstanceOf(InstancedBufferAttribute);
+    expect(progress?.count).toBe(3);
   });
 });
 

@@ -2,6 +2,7 @@ export * from "./constants";
 export * from "./model";
 export * from "./polygon";
 export * from "./polyline";
+export { createVolumeLineGeometry } from "./volumeLineGeometry";
 export * from "./polygonOutline";
 export * from "./featureMesh";
 export * from "./batchedFeature";

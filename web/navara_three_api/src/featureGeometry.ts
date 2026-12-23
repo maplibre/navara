@@ -41,23 +41,40 @@ export type PolygonGeometryData = {
   extent: GeographicExtent;
 };
 
+/**
+ * One box to draw instanced, once per segment of the line: `position` and
+ * `indices` are the box, and the other arrays hold one entry per segment.
+ */
 export type PolylineGeometryData = {
+  /**
+   * The box's eight corners. `x`: 0 at the segment's start and 1 at its end,
+   * `y`: height above the segment in meters, `z`: 1 on the right side of the
+   * line and -1 on the left.
+   */
   position: Float32Array;
-  positionHigh: Float32Array;
-  positionLow: Float32Array;
   startHigh: Float32Array;
   startLow: Float32Array;
   endHigh: Float32Array;
   endLow: Float32Array;
+  /**
+   * `xyz`: normal of the plane the segment starts at, `w`: the length so far
+   * along the line at the segment's start in meters, its high part.
+   */
   startNormalAndLengthHigh: Float32Array;
+  /**
+   * `xyz`: normal of the plane the segment ends at, `w`: the segment's length
+   * in meters.
+   */
   endNormalAndSegmentLength: Float32Array;
+  /** `xyz`: normal to the line's right, `w`: the low part of the length so far. */
   rightNormalAndLineLength: Float32Array;
+  /** The box's twelve triangles. */
   indices: Uint32Array;
   /** One entry of three RGBA texels per segment, for a dash pattern. */
   lineSegments: Float32Array;
   /**
-   * Per vertex, the progress along the line (its length so far over
-   * `lineLength`) at the vertex's segment's start and end, for a gradient.
+   * The progress along the line (its length so far over `lineLength`) at the
+   * segment's start and end, for a gradient.
    */
   lineProgress: Float32Array;
   /**
@@ -181,8 +198,6 @@ export function buildPolylineGeometry(
   if (!built) return undefined;
 
   try {
-    const positionHigh = built.position_high();
-    const positionLow = built.position_low();
     const startHigh = built.start_high();
     const startLow = built.start_low();
     const endHigh = built.end_high();
@@ -194,8 +209,6 @@ export function buildPolylineGeometry(
     const lineLength = built.lineLength;
     const extent = built.extent;
     if (
-      !positionHigh ||
-      !positionLow ||
       !startHigh ||
       !startLow ||
       !endHigh ||
@@ -212,8 +225,6 @@ export function buildPolylineGeometry(
 
     return {
       position: built.position(),
-      positionHigh,
-      positionLow,
       startHigh,
       startLow,
       endHigh,

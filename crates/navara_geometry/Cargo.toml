@@ -19,3 +19,6 @@ navara_core.workspace = true
 navara_math.workspace = true
 navara_buffer_store.workspace = true
 rustc-hash.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

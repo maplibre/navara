@@ -22,12 +22,6 @@ export const POLYLINE_SHADER_CASES = defineShaderCases({
   propsTests: [
     { name: "Volume line", props: { base: { useRTE: true } } },
     {
-      name: "Volume line without RTE",
-      props: { base: { useRTE: false } },
-      // Volume lines are dashed only with RTE (polyline.frag.glsl #error).
-      batchOmits: ["lineDash"],
-    },
-    {
       name: "Dashed, blurred and graded volume line",
       props: {
         base: {
