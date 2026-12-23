@@ -5,13 +5,13 @@ import {
   RGBAFormat,
   type Object3D,
   type Texture,
-  type Vector2,
+  Vector2,
 } from "three";
 
 import type { TileHandler } from "../../event/context";
 import type { TexturizedSceneByTileCoordinates } from "../../scene";
 import type { TextureOptions } from "../../textures";
-import type { TileTextureCompositor } from "../../tileTexture";
+import type { CompositeLayer, TileTextureCompositor } from "../../tileTexture";
 import {
   drapeTexelsPerPixel,
   terrainTileMercatorWidth,
@@ -123,21 +123,11 @@ export class VectorDrapeResolver implements DrapeResolver {
   // Starts set so a new tile reads them on its first render.
   private sourcesChanged = true;
   private warnedExceededTextures = false;
-  // Whether the next bakes render pick-id colors. Pick bakes bypass the MSAA
-  // path: the resolve averages id-encoded colors along feature edges into
-  // batch ids that don't exist (see renderVectorScenes).
-  private pickBake = false;
   // The terrain tile's width as a fraction of the world's, read on the first
   // bake that draws a line (see `drapeLineScale.ts`).
   private mercatorWidth: number | undefined;
 
   constructor(private readonly host: VectorDrapeHost) {}
-
-  /** Toggle pick-id baking; forces a re-bake so the mode change lands. */
-  setPickBake(on: boolean): void {
-    this.pickBake = on;
-    this.bakedInputs.clear();
-  }
 
   /** Re-read the handed slots on the next render: Rust handed this tile new
    * sources. */
@@ -145,15 +135,18 @@ export class VectorDrapeResolver implements DrapeResolver {
     this.sourcesChanged = true;
   }
 
+  /** Re-read the handed slots only when Rust lists this tile in the
+   * `vector_drape_changed` event. This skips a per-tile WASM-boundary call
+   * every frame, the dominant steady-state cost when many terrain tiles are
+   * visible. */
+  private readHandedSources(): void {
+    if (!this.sourcesChanged) return;
+    this.sourcesChanged = false;
+    this.refreshSlots();
+  }
+
   update(): void {
-    // Re-read the handed slots only when Rust lists this tile in the
-    // `vector_drape_changed` event. This skips a per-tile WASM-boundary call
-    // every frame, the dominant steady-state cost when many terrain tiles are
-    // visible.
-    if (this.sourcesChanged) {
-      this.sourcesChanged = false;
-      this.refreshSlots();
-    }
+    this.readHandedSources();
 
     // Composite the tile again at once when the resolved slots or their
     // backing scenes changed. Lines whose width in texels changed with the
@@ -197,8 +190,46 @@ export class VectorDrapeResolver implements DrapeResolver {
       this.host.compositor.renderVectorScenes(
         this.vectorSlots,
         this.host.textureOptions,
-        { antialias: !this.pickBake, lineTexelsPerPixel },
+        { lineTexelsPerPixel },
       ),
+    );
+  }
+
+  /**
+   * Bake the slots as pick ids, which their meshes draw during a pick render,
+   * and return them as the layers of the tile's pick composite, which must
+   * read them in the same call as {@link bake}'s. The material's slots and
+   * the inputs of the display bake stay as they are. Lines are baked at the
+   * width the display atlas shows them at.
+   */
+  bakePick(): CompositeLayer[] {
+    this.readHandedSources();
+    const textures = this.host.compositor.renderVectorScenes(
+      this.vectorSlots,
+      this.host.textureOptions,
+      // The MSAA resolve averages the ids along feature edges into ids that
+      // don't exist.
+      { antialias: false, lineTexelsPerPixel: this.bakedLineTexelsPerPixel },
+    );
+    return textures.flatMap((texture, i): CompositeLayer[] =>
+      texture
+        ? [
+            {
+              kind: "raster",
+              region: "vector",
+              absSlot: this.host.texturizedSceneIndexFrom + i,
+              texture,
+              uvOffset: new Vector2(0, 0),
+              uvScale: new Vector2(1, 1),
+              color: new Color(0xffffff),
+              opacity: 1,
+              // The main shader takes the texels of a layer with a settings
+              // row for pickable; their values shade nothing in a pick.
+              settings: DEFAULT_LAYER_SETTINGS,
+              reproject: this.vectorSlots[i].reproject,
+            },
+          ]
+        : [],
     );
   }
 

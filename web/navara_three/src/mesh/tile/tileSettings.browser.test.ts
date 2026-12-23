@@ -14,7 +14,8 @@
  * lit only); the water uniforms attached only to a program with water (a layer
  * that comes back); picking not masked by the winner's kind (picking); the
  * row's high byte dropped (past 255); the row not clamped to the texture
- * (past its rows).
+ * (past its rows). Planted 2026-12-23, failing "hands a pick": the outputs
+ * reading the tile's own atlas in a pick, or the pick atlas after it.
  */
 import * as fc from "fast-check";
 import {
@@ -88,6 +89,9 @@ const compositor = new TileTextureCompositor({
   size: SIZE,
 });
 const outputs = compositor.acquire(HANDLE);
+/** A second tile, drawn beside the first in a pick. */
+const OTHER_HANDLE = 2n;
+const otherOutputs = compositor.acquire(OTHER_HANDLE);
 const water = new WaterState(1, () => new Promise<Uint8Array>(() => {}));
 const maskWaves = water.createWaves(DEFAULT_WAVE_CONDITIONS).waves;
 const WAVES: WaterWaves[] = [1, 2, 3].map(
@@ -192,9 +196,9 @@ const uniformMask = (value: number): Texture => {
   return mask;
 };
 
-/** Composite rasters under vectors as `TileMesh` does. */
-function composite(rasters: Drawn[], vectors: Drawn[], sea: boolean) {
-  const layers = [...rasters, ...vectors].map((drawn, i): CompositeLayer => {
+/** Rasters under vectors as the layers `TileMesh` composites. */
+function compositeLayers(rasters: Drawn[], vectors: Drawn[]) {
+  return [...rasters, ...vectors].map((drawn, i): CompositeLayer => {
     const vector = i - rasters.length;
     return {
       kind: "raster",
@@ -208,6 +212,11 @@ function composite(rasters: Drawn[], vectors: Drawn[], sea: boolean) {
       settings: drawn.settings,
     };
   });
+}
+
+/** Composite rasters under vectors as `TileMesh` does. */
+function composite(rasters: Drawn[], vectors: Drawn[], sea: boolean) {
+  const layers = compositeLayers(rasters, vectors);
   const watermask = uniformMask(sea ? 255 : 0);
   const globals = { watermask, colorMapTexture: null };
   compositor.markDirty(HANDLE, "material");
@@ -333,6 +342,45 @@ describe.each([
     expect(read.map(([r]) => Math.round(r * 255))).toEqual([
       0, 0, 200, 0, 0, 0, 0, 0,
     ]);
+  });
+
+  it("hands a pick the ids of the tile drawn, also drawn again after another tile, and the display its own colors after", () => {
+    const every = new Array(SIZE).fill(true);
+    const vector = (color: number, columns = every): Drawn => ({
+      columns,
+      color,
+      settings: DEFAULT_LAYER_SETTINGS,
+    });
+    composite([{ columns: every, color: 90 }], [vector(200)], true);
+    const meshes = [outputs, otherOutputs].map((from) => tile(from, { lit }));
+    const display = () => draw(meshes[0]);
+    const before = display();
+
+    /** The red bytes the pick reads of the tile, its composite run first. */
+    const pick = (i: number, vectors: Drawn[]) => {
+      const layers = compositeLayers([], vectors);
+      compositor.compositePick(
+        [HANDLE, OTHER_HANDLE][i],
+        planSlots(layers, BOUNDARY, MAX_TEXTURES),
+      );
+      const read = draw(meshes[i]).map(([r]) => Math.round(r * 255));
+      for (const layer of layers) layer.texture?.dispose();
+      return read;
+    };
+    for (const mesh of meshes) mesh.material.userData.uPickable.value = 1;
+    const half = every.map((_, x) => x < SIZE / 2);
+    const first = [vector(11), vector(12, half)];
+    const ids = half.map((on) => (on ? 12 : 11));
+    expect(pick(0, first)).toEqual(ids);
+    expect(pick(1, [vector(77)])).toEqual(every.map(() => 77));
+    expect(pick(0, first)).toEqual(ids);
+    expect(pick(1, [])).toEqual(every.map(() => 0));
+    for (const mesh of meshes) mesh.material.userData.uPickable.value = 0;
+    compositor.endPick(HANDLE);
+    compositor.endPick(OTHER_HANDLE);
+
+    expect(display()).toEqual(before);
+    meshes.forEach(disposeTile);
   });
 
   it.each([

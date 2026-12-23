@@ -117,6 +117,8 @@ function makeTile({
     outputsGpuBytes: vi.fn(() =>
       allocated ? atlasSize * atlasSize * 4 * 2 : 0,
     ),
+    compositePick: vi.fn(),
+    endPick: vi.fn(),
     runCompositePassIfDirty: vi.fn(() => {
       dirty = false;
       allocated = true;
@@ -155,6 +157,7 @@ function makeTile({
   } as unknown as ConstructorParameters<typeof TileMesh>[1];
 
   const tile = new TileMesh(ctx, meshAdded);
+  tile.material.userData.uPickable = { value: 0 };
   // Rust lists the tile in `vector_drape_changed` when it hands new sources
   // over; the tile re-fetches its slots only then, so tests that change
   // `getVectorTileStates` must mark it too.
@@ -181,15 +184,18 @@ const ATLAS_BYTES = 512 * 512 * 4 * 2;
 const ATLAS_BYTES_SMALL = 256 * 256 * 4 * 2;
 
 /** Invoke the private onBeforeRender hook (args are ignored by the impl). */
+function drawOnce(tile: TileMesh) {
+  (tile as unknown as { _onBeforeRender: () => void })._onBeforeRender();
+}
+
 /** Render one frame of `tile`, starting the frame's line re-bake turns
  * first as the view does. */
 function frame(tile: TileMesh) {
   const t = tile as unknown as {
-    _onBeforeRender: () => void;
     compositor: { lineRebakes: DrapeLineRebakeTurns };
   };
   t.compositor.lineRebakes.beginFrame();
-  t._onBeforeRender();
+  drawOnce(tile);
 }
 
 describe("TileMesh vector bake dirty-gating", () => {
@@ -391,6 +397,38 @@ describe("TileMesh draped line width", () => {
     frame(tile);
     frame(tile);
     expect(renderVectorScenes).toHaveBeenCalledTimes(2);
+  });
+
+  it("picks the lines at the width on screen and leaves their re-bake to its turn", () => {
+    const {
+      tile,
+      compositor,
+      texturizedScenes,
+      renderVectorScenes,
+      getVectorTileStates,
+    } = makeTile({ level: 12 });
+    getVectorTileStates.mockReturnValue([state("a", 1n)]);
+    texturizedScenes.add(1n, "a", drapedLineMesh(), 0);
+    compositor.lineZoom = 12;
+    frame(tile);
+
+    // The frame the zoom changes in asks for a turn, then a pick comes.
+    compositor.lineZoom = 12.5;
+    frame(tile);
+    tile.onBeforePicking();
+    drawOnce(tile);
+    tile.onAfterPicking();
+    expect(renderVectorScenes).toHaveBeenCalledTimes(2);
+    expect(renderVectorScenes.mock.lastCall?.[2]).toEqual({
+      antialias: false,
+      lineTexelsPerPixel: 1,
+    });
+
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(3);
+    expect(renderVectorScenes.mock.lastCall?.[2]).toEqual({
+      lineTexelsPerPixel: expect.closeTo(2 ** -0.5, 10),
+    });
   });
 
   it("keeps a bake without lines across zoom changes", () => {

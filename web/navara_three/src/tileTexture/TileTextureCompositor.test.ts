@@ -1,4 +1,5 @@
 import {
+  Color,
   Mesh,
   BoxGeometry,
   LinearFilter,
@@ -6,7 +7,8 @@ import {
   MeshBasicMaterial,
   NoColorSpace,
   type Scene,
-  type Texture,
+  Texture,
+  Vector2,
   Vector4,
   type WebGLRenderTarget,
 } from "three";
@@ -18,6 +20,8 @@ import { createTestTileHandler } from "../test-utils/engine";
 import type { TextureOptions } from "../textures";
 
 import { DRAPE_TEXELS_PER_PIXEL_UNIFORM } from "./drapeLineScale";
+import { DEFAULT_LAYER_SETTINGS } from "./layerSettings";
+import { planSlots } from "./SlotPlanner";
 import {
   atlasUniforms,
   DRAPE_BAKE_SAMPLES,
@@ -72,7 +76,10 @@ const textureOptions: TextureOptions = {
 };
 
 /** A compositor with bake targets and atlases `size` texels across. */
-function setup({ size }: { size?: number } = {}) {
+function setup({
+  size,
+  atlasFactory = fakeFactory,
+}: { size?: number; atlasFactory?: AtlasFactory } = {}) {
   const renderer = makeRenderer();
   const texturizedScenes = new TexturizedSceneByTileCoordinates(
     renderer as unknown as ConstructorParameters<
@@ -85,7 +92,7 @@ function setup({ size }: { size?: number } = {}) {
     >[0]["renderer"],
     texturizedSceneByTileCoordinates: texturizedScenes,
     mercatorY: createTestTileHandler().mercatorY,
-    atlasFactory: fakeFactory,
+    atlasFactory,
     size,
   });
   return { compositor, renderer, texturizedScenes };
@@ -957,6 +964,107 @@ describe("TileTextureCompositor shared vector bake targets", () => {
     // the second vector target on the bake of two layers; nothing on reuse.
     const target = 512 * 512 * 4;
     expect(reported).toEqual([1 * target, 11 * target, 12 * target]);
+  });
+});
+
+describe("TileTextureCompositor.compositePick", () => {
+  const vectorPlan = planSlots(
+    [
+      {
+        kind: "raster",
+        region: "vector",
+        absSlot: 4,
+        texture: new Texture(),
+        uvOffset: new Vector2(0, 0),
+        uvScale: new Vector2(1, 1),
+        color: new Color(),
+        opacity: 1,
+        settings: DEFAULT_LAYER_SETTINGS,
+      },
+    ],
+    4,
+    8,
+  );
+
+  it("renders every tile into one atlas, counted as fixed memory from its first pick, which the outputs read until the pick ends", () => {
+    const { compositor, renderer } = setup();
+    const reported: number[] = [];
+    compositor.onFixedGpuBytesChanged = () =>
+      reported.push(compositor.fixedGpuBytes());
+    const [a, b] = [compositor.acquire(1n), compositor.acquire(2n)];
+    compositor.runCompositePassIfDirty(
+      1n,
+      vectorPlan,
+      emptyGlobals,
+      featuresWith(false, false),
+      false,
+    );
+    const { color, attr, settings } = a;
+    renderer.render.mockClear();
+
+    compositor.compositePick(1n, vectorPlan);
+    const pick = a.color;
+    expect(pick).not.toBeNull();
+    expect(pick).not.toBe(color);
+    expect(a.attr).not.toBe(attr);
+    compositor.compositePick(2n, vectorPlan);
+    compositor.compositePick(1n, vectorPlan);
+
+    expect(b.color).toBe(pick);
+    expect(renderer.render).toHaveBeenCalledTimes(3);
+    expect(reported).toEqual([512 * 512 * 4 * 2]);
+
+    compositor.endPick(1n);
+    compositor.endPick(2n);
+    expect([a.color, a.attr, a.settings]).toEqual([color, attr, settings]);
+    // The second tile was never composited for display.
+    expect(b.color).toBeNull();
+    expect(compositor.cache.isDirty(1n)).toBe(false);
+    expect(compositor.cache.isDirty(2n)).toBe(true);
+  });
+
+  it("gives a tile without a vector layer nothing to read, and creates no atlas for it", () => {
+    const { compositor, renderer } = setup();
+    const outputs = compositor.acquire(1n);
+    compositor.runCompositePassIfDirty(
+      1n,
+      emptyPlan,
+      emptyGlobals,
+      featuresWith(false),
+      false,
+    );
+    const { color } = outputs;
+    expect(color).not.toBeNull();
+    renderer.render.mockClear();
+
+    compositor.compositePick(1n, emptyPlan);
+
+    expect([outputs.color, outputs.attr]).toEqual([null, null]);
+    expect(renderer.render).not.toHaveBeenCalled();
+    expect(compositor.fixedGpuBytes()).toBe(0);
+    compositor.endPick(1n);
+    expect(outputs.color).toBe(color);
+  });
+
+  it("disposes the pick atlas with the compositor", () => {
+    const atlases: CompositeAtlas[] = [];
+    const { compositor } = setup({
+      atlasFactory: (_size, withNormal) => {
+        const atlas = makeFakeAtlas(withNormal);
+        atlases.push(atlas);
+        return atlas;
+      },
+    });
+    compositor.acquire(1n);
+    compositor.compositePick(1n, vectorPlan);
+    compositor.endPick(1n);
+    compositor.release(1n);
+
+    compositor.dispose();
+
+    expect(atlases).toHaveLength(1);
+    expect(atlases[0].dispose).toHaveBeenCalledOnce();
+    expect(compositor.fixedGpuBytes()).toBe(0);
   });
 });
 

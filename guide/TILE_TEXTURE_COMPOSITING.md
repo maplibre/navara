@@ -217,8 +217,8 @@ slots — the upper half of its slot range:
     goes too, and the part of its stroke reaching into the tile (at most half
     a stroke width) is not drawn, and a tiler that clips with no buffer
     leaves its clip edges on the sides.
-  - **Pick bakes bypass MSAA** (`antialias: false`, driven by
-    `VectorDrapeResolver.setPickBake`): their fragments encode batch ids as
+  - **Pick bakes bypass MSAA** (`antialias: false`, from
+    `VectorDrapeResolver.bakePick`): their fragments encode batch ids as
     colors, and averaging them along feature edges decodes to ids that don't
     exist. They render straight into the bake target, hard-edged; an unclipped
     layer in the display bake's order, fills before strokes. That target has no
@@ -287,7 +287,8 @@ layer and sources (tile handle, uv offset and scale) and each backing scene's
 revision); when one differs, the resolver marks the atlas dirty with
 `vector-revision`, and the composite bakes the slots. A composite asked for
 by another reason (a hillshade arriving, a watermask, a raster re-resolve, a
-material update, a pick) bakes them too, with the lines at the current width.
+material update) bakes them too, with the lines at the current width. A pick
+bakes them for its own atlas (see [Pick renders](#pick-renders)).
 
 After the bake, `bindSlots()` points each vector slot's texture at its bake
 target, sets identity UV, sets `shows`, and reads the slot's `LayerSettings`
@@ -313,7 +314,7 @@ per overlapping tile (see
   the same sorted list of shown layers (a hidden layer takes no slot);
 - keeps one render target per baked layer (lazily allocated per active
   ordinal, disposed when the layer vanishes or flips kind), which a composite
-  asked for by another reason (a material update, a pick, a vector change, a
+  asked for by another reason (a material update, a vector change, a
   hillshade) reads without baking again; a material sync that pairs the same
   slots rebinds the targets as they stand;
 - refreshes on a `rasterRevision()` bump and re-bakes when
@@ -628,6 +629,30 @@ hillshade and the atlas is swapped (see
 [What the bake produces](#what-the-bake-produces)), or when the tile stops
 being drawn and gives the atlas back (see
 [Undrawn tiles hold no drape memory](#undrawn-tiles-hold-no-drape-memory)).
+
+### Pick renders
+
+A pick render draws a tile with the ids of its draped features instead of its
+colors. The compositor keeps one **pick atlas** (color and `attr`) every tile
+shares, so a pick leaves each tile's own atlas, settings texture, material
+slots and dirty state as they are, and the frame after it composites nothing.
+
+While a tile's `uPickable` is set, its `onBeforeRender` only:
+
+1. bakes its vector slots as pick ids (`VectorDrapeResolver.bakePick`), with
+   the lines at the width the tile's own atlas shows them at;
+2. composites those slots, and no raster, hillshade or watermask, into the pick
+   atlas (`TileTextureCompositor.compositePick`). A raster has nothing to pick,
+   and a feature is picked whatever raster covers it;
+3. points the tile's outputs at the pick atlas (`CacheEntry.pickAtlas`), or at
+   nothing when no vector layer drapes the tile, which reads as "no feature".
+   `onAfterPicking` points them back (`endPick`).
+
+The composite runs before **every** draw, dirty or not: the next tile
+overwrites the atlas, and a pick render draws the terrain twice when a
+`DrapedMesh` is pickable (the second time for its depth only). The atlas is
+created by the first pick of a draped layer and stays, counted in
+`fixedGpuBytes()`.
 
 ### Undrawn tiles hold no drape memory
 

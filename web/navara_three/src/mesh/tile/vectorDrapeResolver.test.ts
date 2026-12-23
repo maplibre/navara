@@ -39,6 +39,8 @@ type Source = {
   handle: bigint;
   uvOffset?: [number, number];
   uvScale?: [number, number];
+  /** The terrain's `[south, north]` band, on Geographic terrain. */
+  reproject?: [number, number];
 };
 
 /** The wasm `VectorTileState` of a handed source. */
@@ -47,13 +49,14 @@ function vectorTileState({
   handle,
   uvOffset = [0, 0],
   uvScale = [1, 1],
+  reproject = undefined,
 }: Source) {
   return {
     layer_id: layer,
     tile_handle: handle,
     uv_offset: new Float32Array(uvOffset),
     uv_scale: new Float32Array(uvScale),
-    reproject_terrain_lat: new Float32Array([]),
+    reproject_terrain_lat: new Float32Array(reproject ?? []),
     free: vi.fn(),
   };
 }
@@ -72,7 +75,7 @@ function lineMesh(): Mesh {
  * atlas dirty, and the tile's composite bakes. */
 function makeResolver({ slots = 4 }: { slots?: number } = {}) {
   const scenes = new TexturizedSceneByTileCoordinates({} as WebGLRenderer);
-  const renderVectorScenes = vi.fn();
+  const renderVectorScenes = vi.fn((..._args: unknown[]): unknown[] => []);
   const markDirty = vi.fn();
   let handed: Source[] = [];
   const material = {
@@ -154,7 +157,7 @@ const b2: Source = { layer: "b", handle: 2n };
 // - one bake input left out (layer id, tile handle, each uv value, revision,
 //   mesh count), only a slot's first source compared, a shorter set not
 //   counted as a change, values never stored, `clear` forcing a bake of the
-//   empty set, a forced re-bake not clearing (`invalidate`, `setPickBake`,
+//   empty set, a forced re-bake not clearing (`invalidate`,
 //   `syncMaterialSlots`): the example for that input or step, and the
 //   property for each but the layer id;
 // - NaN never matching or matching any number, `Object.is` for -0: the NaN
@@ -188,8 +191,6 @@ describe("VectorDrapeResolver re-bake requests", () => {
     handOver();
     resolver.update();
     resolver.invalidate();
-    resolver.update();
-    resolver.setPickBake(true);
     resolver.update();
     resolver.syncMaterialSlots();
     resolver.update();
@@ -379,8 +380,6 @@ describe("VectorDrapeResolver re-bake requests", () => {
 
   it.each<[string, (resolver: VectorDrapeResolver) => void]>([
     ["invalidate", (r) => r.invalidate()],
-    ["setPickBake(true)", (r) => r.setPickBake(true)],
-    ["setPickBake(false)", (r) => r.setPickBake(false)],
     ["syncMaterialSlots", (r) => r.syncMaterialSlots()],
   ])(
     "marks the atlas dirty for the unchanged slots once after %s",
@@ -480,7 +479,7 @@ describe("VectorDrapeResolver bake", () => {
       "a",
       "b",
     ]);
-    expect(options).toEqual({ antialias: true, lineTexelsPerPixel: 1 });
+    expect(options).toEqual({ lineTexelsPerPixel: 1 });
     // The vector region is [4, 8): the drawn slot shows its bake, the rest
     // hide on the shared empty texture.
     const { shows, textures } = material.userData as unknown as {
@@ -493,22 +492,57 @@ describe("VectorDrapeResolver bake", () => {
     expect(textures.value[5]).not.toBe(drawn);
   });
 
-  it("bakes pick ids without MSAA while picking", () => {
-    const { resolver, scenes, handOver, renderVectorScenes } = makeResolver();
-    addScenes(scenes, [a1]);
+  it("bakes pick ids without MSAA, returns the drawn slots as layers and leaves the material as the display bake bound it", () => {
+    const { resolver, scenes, handOver, material, renderVectorScenes } =
+      makeResolver();
+    addScenes(scenes, [a1, b2]);
+    handOver(a1, { ...b2, reproject: [0.25, 0.5] });
+    resolver.update();
+    renderVectorScenes.mockReturnValue([new Texture(), new Texture()]);
+    resolver.bake();
+    const bound = () =>
+      Object.values(material.userData).map(({ value }) => [...value]);
+    const before = bound();
+    const drawn = new Texture();
+    renderVectorScenes.mockReturnValue([null, drawn]);
+
+    const layers = resolver.bakePick();
+
+    expect(renderVectorScenes.mock.lastCall?.[2]).toEqual({
+      antialias: false,
+      lineTexelsPerPixel: 1,
+    });
+    // The vector region starts at slot 4; the second slot drew. The settings
+    // give its texels a row, which the main shader takes for pickable.
+    expect(layers).toMatchObject([
+      {
+        region: "vector",
+        absSlot: 5,
+        texture: drawn,
+        opacity: 1,
+        settings: DEFAULT_LAYER_SETTINGS,
+        reproject: [0.25, 0.5],
+      },
+    ]);
+    expect(bound()).toEqual(before);
+  });
+
+  it("picks the sources handed over since the last frame, which then still re-bakes the display", () => {
+    const { resolver, scenes, handOver, dirtyMarks, renderVectorScenes } =
+      makeResolver();
+    addScenes(scenes, [a1, b2]);
     handOver(a1);
     resolver.update();
+    handOver(b2);
     renderVectorScenes.mockReturnValue([null]);
 
-    resolver.setPickBake(true);
-    resolver.bake();
-    resolver.setPickBake(false);
-    resolver.bake();
+    resolver.bakePick();
 
-    expect(renderVectorScenes.mock.calls.map((c) => c[2])).toEqual([
-      { antialias: false, lineTexelsPerPixel: 1 },
-      { antialias: true, lineTexelsPerPixel: 1 },
-    ]);
+    const [slots] = renderVectorScenes.mock.lastCall ?? [];
+    expect((slots as Slot[]).map((s) => s.layerId)).toEqual(["b"]);
+    expect(dirtyMarks()).toBe(1);
+    resolver.update();
+    expect(dirtyMarks()).toBe(2);
   });
 });
 
@@ -665,10 +699,14 @@ describe("VectorDrapeResolver re-bake requests against the string signature", ()
         } else if (op === 7) {
           const force = Math.floor(random() * 3);
           if (force === 0) resolver.invalidate();
-          if (force === 1) resolver.setPickBake(random() < 0.5);
-          if (force === 2) resolver.syncMaterialSlots();
-          last = "";
-          forced = true;
+          if (force === 1) resolver.syncMaterialSlots();
+          // A pick bake asks for no display bake.
+          if (force === 2) {
+            resolver.bakePick();
+          } else {
+            last = "";
+            forced = true;
+          }
         } else {
           const before = dirtyMarks();
           resolver.update();

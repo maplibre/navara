@@ -304,7 +304,7 @@ if (isTexturizedLayer) {
  *
  * Draped vector meshes stay in their TileScene during the pick pass (see
  * PickHelper's TileScene guard) and render their own pick IDs into the
- * per-layer RT in pick mode. The composite atlas then carries those IDs
+ * per-layer RT in pick mode. The shared pick atlas then carries those IDs
  * forward; here we write them straight through, masked so raster
  * pixels contribute batchId=0 (no entity) instead of polluting the pick
  * buffer. `nvr_pickColor` is set up by `generateTileMapFragment`.

@@ -56,7 +56,7 @@ export type DrapeResolver = {
 
   /**
    * Force a re-bake + re-bind on the next `update()` even though the resolved
-   * slots are unchanged (e.g. picking passes repaint the offscreen content).
+   * slots are unchanged (a material update resets the material's slots).
    */
   invalidate(): void;
 };
