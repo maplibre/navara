@@ -1471,7 +1471,6 @@ fn apply_zoom(
         return;
     }
     orbit.local_position = next;
-    controller.zoomed += step;
     // A drag in the same gesture scales with the distance left to the point
     // it started on, which the zoom moves the camera toward.
     if let Some((_, distance)) = controller.gesture_anchor.as_mut() {
@@ -1837,34 +1836,6 @@ mod test {
 
     use super::*;
     use crate::CameraFrustum;
-
-    /// A zoom adds how far it moved the camera back along its view ray to
-    /// `CameraController::zoomed`; a zoom stopped at the floor adds nothing.
-    #[test]
-    fn a_zoom_adds_its_move_to_the_zoom_total() {
-        let start = navara_core::WGS84_B_64 + 100.;
-        let zoom = |surface_floor: f64, by: f64| {
-            let mut controller = CameraController {
-                surface_floor,
-                zoomed: 5.,
-                ..Default::default()
-            };
-            let mut orbit = Orbit {
-                local_position: Vec3::new(start, 0., 0.),
-                local_forward: Vec3::NEG_X,
-                ..Default::default()
-            };
-            let mut inertia = CameraInertia::default();
-            inertia.zoom(by);
-            let duration = controller.zoom_duration;
-            apply_zoom(&mut orbit, &mut inertia, &mut controller, duration);
-            (start - orbit.local_position.x, controller.zoomed)
-        };
-
-        assert_eq!(zoom(-8000., -1000.), (1000., 5. - 1000.));
-        assert_eq!(zoom(-8000., 1000.), (-1000., 5. + 1000.));
-        assert_eq!(zoom(0., -1000.), (0., 5.));
-    }
 
     /// A zoom step that would take the camera below `minimum_zoom_distance`
     /// is refused, unless the exaggeration sank the surface below it.
