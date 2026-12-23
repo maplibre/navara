@@ -2,6 +2,7 @@ import type { ViewContext } from "@navaramap/three";
 import {
   FloatType,
   HalfFloatType,
+  InstancedBufferGeometry,
   InstancedMesh,
   Material,
   Mesh,
@@ -58,7 +59,13 @@ function geometryTriangles(geometry: BufferGeometry): number {
   const count = geometry.index
     ? geometry.index.count
     : (geometry.attributes.position?.count ?? 0);
-  return Math.floor(count / 3);
+  // Infinite until it is set or drawn.
+  const instances =
+    geometry instanceof InstancedBufferGeometry &&
+    Number.isFinite(geometry.instanceCount)
+      ? geometry.instanceCount
+      : 1;
+  return Math.floor(count / 3) * instances;
 }
 
 function textureBytes(texture: Texture): number {

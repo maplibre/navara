@@ -7,6 +7,7 @@ import {
   BufferGeometry,
   Color as ThreeColor,
   type DataTexture,
+  InstancedBufferAttribute,
   Matrix4,
   ShaderMaterial,
   Vector2,
@@ -50,6 +51,7 @@ import {
   releaseGeometryArraysAfterUpload,
 } from "./releaseGeometryArrays";
 import { setupRTECallback } from "./rtcRteHelper";
+import { createVolumeLineGeometry } from "./volumeLineGeometry";
 
 // Sentinel value for picking coordinate when not picking (reused to avoid allocations)
 const PICKING_COORD_SENTINEL = new Vector2(-1, -1);
@@ -109,18 +111,14 @@ function sameGradient(a: MaterialGradient, b: MaterialGradient): boolean {
 }
 
 type Attributes = BatchedFeatureAttributes<{
+  // The vertices of a flat line, or the corners of the box a volume line draws
+  // once per segment
   position: BufferAttribute;
-  // RTE mode attributes (only present when useRTE=true)
-  position_3d_high?: BufferAttribute;
-  position_3d_low?: BufferAttribute;
+  // Volume lines, per segment (see createVolumeLineGeometry)
   start_3d_high?: BufferAttribute;
   start_3d_low?: BufferAttribute;
   end_3d_high?: BufferAttribute;
   end_3d_low?: BufferAttribute;
-  // Non-RTE mode attributes (only present when useRTE=false)
-  start?: BufferAttribute;
-  forward_offset?: BufferAttribute;
-  // Common attributes (present for non-flat polylines)
   start_normal_and_length_high?: BufferAttribute;
   end_normal_and_segment_length?: BufferAttribute;
   // Flat polylines: distance along the original line and the line's own ends
@@ -238,12 +236,6 @@ export class PolylineMesh
     const { buf } = this.ctx;
     const g = mesh.geometry;
     const position = buf.removeF32(g.position.data);
-    const position_high = g.position_high
-      ? buf.removeF32(g.position_high.data)
-      : null;
-    const position_low = g.position_low
-      ? buf.removeF32(g.position_low.data)
-      : null;
     const start_high = g.start_high ? buf.removeF32(g.start_high.data) : null;
     const start_low = g.start_low ? buf.removeF32(g.start_low.data) : null;
     const end_high = g.end_high ? buf.removeF32(g.end_high.data) : null;
@@ -278,89 +270,43 @@ export class PolylineMesh
       return { success: false, useRTE: false };
     }
 
-    const geometry = this.geometry;
-    const useRTE = !!(
-      position_high &&
-      position_low &&
+    const volume =
       start_high &&
       start_low &&
       end_high &&
-      end_low
-    );
-
-    geometry.setAttribute(
-      "position",
-      new BufferAttribute(position, g.position.size),
-    );
-
-    if (useRTE) {
-      // RTE attributes
-      if (position_high && position_low) {
-        geometry.setAttribute(
-          "position_3d_high",
-          new BufferAttribute(position_high, 3),
-        );
-        geometry.setAttribute(
-          "position_3d_low",
-          new BufferAttribute(position_low, 3),
-        );
-      }
-      if (start_high && start_low) {
-        geometry.setAttribute(
-          "start_3d_high",
-          new BufferAttribute(start_high, 3),
-        );
-        geometry.setAttribute(
-          "start_3d_low",
-          new BufferAttribute(start_low, 3),
-        );
-      }
-      if (end_high && end_low) {
-        geometry.setAttribute("end_3d_high", new BufferAttribute(end_high, 3));
-        geometry.setAttribute("end_3d_low", new BufferAttribute(end_low, 3));
-      }
-    } else if (g.start && g.forward_offset) {
-      const start = buf.removeF32(g.start.data);
-      const forward_offset = buf.removeF32(g.forward_offset.data);
-
-      if (!start || !forward_offset) {
-        return { success: false, useRTE: false };
-      }
-
-      // Non-RTE mode: use regular start attribute
-      geometry.setAttribute("start", new BufferAttribute(start, g.start.size));
-
-      geometry.setAttribute(
-        "forward_offset",
-        new BufferAttribute(forward_offset, g.forward_offset.size),
+      end_low &&
+      start_normal_and_length_high &&
+      end_normal_and_segment_length;
+    if (volume) {
+      this.geometry = createVolumeLineGeometry({
+        position,
+        startHigh: start_high,
+        startLow: start_low,
+        endHigh: end_high,
+        endLow: end_low,
+        startNormalAndLengthHigh: start_normal_and_length_high,
+        endNormalAndSegmentLength: end_normal_and_segment_length,
+        rightNormalAndLineLength: right_normal_and_line_length,
+        indices,
+      }) as BufferGeometry as BufferGeometry<Attributes>;
+    } else {
+      this.geometry.setAttribute("position", new BufferAttribute(position, 3));
+      this.geometry.setAttribute(
+        "right_normal_and_line_length",
+        new BufferAttribute(right_normal_and_line_length, 4),
       );
+      this.geometry.setIndex(new BufferAttribute(indices, 1));
+      // The renderer lazily calls computeBoundingSphere(), which reads
+      // position.array, for every polyline: through frustum culling where it
+      // is on, and ALL of them through depth sorting — renderer.sortObjects
+      // reads geometry.boundingSphere even when frustumCulled is false.
+      // Compute it eagerly so that read happens before we drop the CPU arrays.
+      this.geometry.computeBoundingSphere();
     }
+    const geometry = this.geometry;
+    // A volume line has one value per segment, a flat one per vertex.
+    const LineAttribute = volume ? InstancedBufferAttribute : BufferAttribute;
 
-    if (start_normal_and_length_high && g.start_normal_and_length_high) {
-      geometry.setAttribute(
-        "start_normal_and_length_high",
-        new BufferAttribute(
-          start_normal_and_length_high,
-          g.start_normal_and_length_high.size,
-        ),
-      );
-    }
-    if (end_normal_and_segment_length && g.end_normal_and_segment_length) {
-      geometry.setAttribute(
-        "end_normal_and_segment_length",
-        new BufferAttribute(
-          end_normal_and_segment_length,
-          g.end_normal_and_segment_length.size,
-        ),
-      );
-    }
-    geometry.setAttribute(
-      "right_normal_and_line_length",
-      new BufferAttribute(
-        right_normal_and_line_length,
-        g.right_normal_and_line_length.size,
-      ),
-    );
     if (lineDistanceAndEnds && g.line_distance_and_ends) {
       this._pendingLineDistanceAndEnds = new BufferAttribute(
         lineDistanceAndEnds,
@@ -368,7 +314,7 @@ export class PolylineMesh
       );
     }
     if (lineProgress && g.line_progress) {
-      this._pendingLineProgress = new BufferAttribute(
+      this._pendingLineProgress = new LineAttribute(
         lineProgress,
         g.line_progress.size,
       );
@@ -380,25 +326,16 @@ export class PolylineMesh
     if (batchIds) {
       geometry.setAttribute(
         "attrBatchId",
-        new BufferAttribute(batchIds, batchIdSize),
+        new LineAttribute(batchIds, batchIdSize),
       );
     }
 
     if (batchIndex) {
-      this._setBatchIndex(Float32Array.from(batchIndex), batchIndexSize);
+      geometry.setAttribute(
+        "_batchid",
+        new LineAttribute(Float32Array.from(batchIndex), batchIndexSize),
+      );
     }
-
-    geometry.setIndex(new BufferAttribute(indices, 1));
-    // geometry.computeVertexNormals();
-
-    // The renderer lazily calls computeBoundingSphere(), which reads
-    // position.array, for every polyline: through frustum culling where it is
-    // on (RTE and draped lines turn it off below), and ALL of them through
-    // depth sorting — renderer.sortObjects reads geometry.boundingSphere even
-    // when frustumCulled is false. Compute it eagerly so that read happens before
-    // we drop the CPU arrays. In RTE mode `position` still holds the f32
-    // world-space coordinates, so the resulting sphere is valid.
-    geometry.computeBoundingSphere();
 
     // With the bounding sphere resolved and batch-id data consumed on the GPU,
     // no CPU read survives the first upload. Drop the JS-heap copies to keep a
@@ -411,7 +348,7 @@ export class PolylineMesh
 
     releaseGeometryArraysAfterUpload(geometry);
 
-    return { success: true, useRTE };
+    return { success: true, useRTE: !!volume };
   }
 
   private initMaterial(mesh: NavaraPolylineMesh, useRTE: boolean) {

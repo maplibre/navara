@@ -20,7 +20,8 @@ const builtMaterials = vi.hoisted(() => [] as Record<string, unknown>[]);
 // class is stubbed down to what the desc calls, and the WASM geometry builder
 // to its contract: `undefined` below two distinct positions.
 vi.mock("@navaramap/three", async () => {
-  const { Matrix4, Mesh, Vector3 } = await import("three");
+  const { InstancedBufferGeometry, Matrix4, Mesh, Vector3 } =
+    await import("three");
   class MeshDescWithSelectiveEffect {
     readonly id = "polyline-test";
     protected _instance?: Mesh;
@@ -72,6 +73,12 @@ vi.mock("@navaramap/three", async () => {
       range.max + 1,
     ],
     setupRTECallback: () => () => {},
+    // Only the segment count, which the desc sizes its batch ids by.
+    createVolumeLineGeometry: (built: { startHigh: Float32Array }) => {
+      const geometry = new InstancedBufferGeometry();
+      geometry.instanceCount = built.startHigh.length / 3;
+      return geometry;
+    },
     createLineSegmentTextureReleasedOnUpload: () => ({ dispose: () => {} }),
     createPolylineMaterialEnhancer: () => ({
       mount: (props: { base: Record<string, unknown> }) => {
@@ -109,13 +116,11 @@ vi.mock("@navaramap/three", async () => {
         }
       }
       if (distinct < 2) return undefined;
-      const vertices = (distinct - 1) * 4;
-      const vec3 = () => new Float32Array(vertices * 3);
-      const vec4 = () => new Float32Array(vertices * 4);
+      const segments = distinct - 1;
+      const vec3 = () => new Float32Array(segments * 3);
+      const vec4 = () => new Float32Array(segments * 4);
       return {
-        position: vec3(),
-        positionHigh: vec3(),
-        positionLow: vec3(),
+        position: new Float32Array(24),
         startHigh: vec3(),
         startLow: vec3(),
         endHigh: vec3(),
@@ -123,13 +128,13 @@ vi.mock("@navaramap/three", async () => {
         startNormalAndLengthHigh: vec4(),
         endNormalAndSegmentLength: vec4(),
         rightNormalAndLineLength: vec4(),
-        indices: new Uint32Array((distinct - 1) * 6),
+        indices: new Uint32Array(36),
         extent: { west: 0, south: 0, east: 1, north: 1 },
-        lineSegments: new Float32Array((distinct - 1) * 12),
+        lineSegments: new Float32Array(segments * 12),
         // Stand-in progress whose size tells the lines apart.
-        lineProgress: new Float32Array(vertices * 2).fill(distinct),
+        lineProgress: new Float32Array(segments * 2).fill(distinct),
         // A stand-in length that tells the lines apart.
-        lineLength: (distinct - 1) * 100,
+        lineLength: segments * 100,
       };
     },
   };

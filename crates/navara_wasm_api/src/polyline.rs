@@ -44,8 +44,6 @@ fn build_polyline(
         &material,
         coordinates.to_vec(),
         &crs,
-        // No tile center to be relative to, so RTE.
-        true,
         ring,
         // A mesh's gradient runs over its own length, which `lineLength`
         // reports.

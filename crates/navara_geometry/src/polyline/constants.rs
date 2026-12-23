@@ -12,6 +12,10 @@
 pub(super) const WALL_INITIAL_MIN_HEIGHT: f64 = 0.;
 pub(super) const WALL_INITIAL_MAX_HEIGHT: f64 = 1000.;
 
+/// Corners of the box a volume polyline's segment is drawn with.
+pub(super) const VOLUME_BOX_CORNERS: usize = 8;
+
+/// The box's faces.
 // Ref: https://github.com/CesiumGS/cesium/blob/165e0fb4fcc9a448b15de6a2df46db23c71fffda/packages/engine/Source/Core/GroundPolylineGeometry.js#L1011
 pub(super) const REFERENCE_INDICES: [u32; 36] = [
     0, 2, 1, 0, 3, 2, // right

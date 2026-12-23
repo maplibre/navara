@@ -1250,7 +1250,17 @@ function buildPolylineGeometry(
 
 **Returns:**
 
-線のボリュームの頂点属性（`position`、RTE エンコードされた `positionHigh` / `positionLow`、`startHigh` / `startLow`、`endHigh` / `endLow`、`startNormalAndLengthHigh`、`endNormalAndSegmentLength`、`rightNormalAndLineLength`）、`lineSegments`、`indices`、度単位の地理的範囲 `extent`。`lineSegments` は破線パターンが線分を参照するテーブルで、線分ごとに RGBA の float テクセル 3 つからなり、シェーダーは頂点属性ではなくテクスチャとして読み取ります。重複しない座標が 2 つ未満の場合は `undefined` を返します。`material` がポリラインマテリアルとして不正な場合は例外を投げます。
+1 つの箱と、線分ごとの値を返します。線分 1 本を 1 インスタンスとして、インスタンス描画します。
+
+- `position`、`indices`: 箱の形。頂点の `x` は線分の始点で `0`、終点で `1`、`y` は線分からの高さ（メートル、`clampToGround` の線の上面で `1`、それ以外は `0`）、`z` は線の右側で `1`、左側で `-1`
+- `startHigh` / `startLow`、`endHigh` / `endLow`: 線分の両端を RTE エンコードした座標
+- `startNormalAndLengthHigh`、`endNormalAndSegmentLength`、`rightNormalAndLineLength`: 線分を区切る平面の法線。`w` には線に沿った長さ（メートル）が入る
+- `lineProgress`: 線分の始点と終点が線全体のどこにあるかを示す `0` から `1` の値
+- `lineSegments`: 破線パターンが線分を参照するテーブル。線分ごとに RGBA の float テクセル 3 つからなり、シェーダーは属性ではなくテクスチャとして読み取る
+- `lineLength`: 線の長さ（メートル）
+- `extent`: 度単位の地理的範囲
+
+重複しない座標が 2 つ未満の場合は `undefined` を返します。`material` がポリラインマテリアルとして不正な場合は例外を投げます。
 
 **Example:**
 

@@ -243,7 +243,8 @@ attribute fetches its own row and component. Fetches of slots sharing a row
 hit the same texel and are collapsed by the compiler.
 
 The batch id defaults to the `_batchid` vertex attribute (per-vertex for
-polygon-like meshes, per-instance for sprites). A shader whose geometry
+polygons and draped lines, per-instance for sprites and for volume lines,
+whose instances are segments). A shader whose geometry
 carries no such attribute overrides the `NVR_BATCH_ID_EXPR` define before
 including `batch_texture_vertex` — sdfText's glyph instances read their
 feature index out of the label data texture's STATE row instead. A feature
@@ -274,7 +275,7 @@ A material reads its feature index from one of two sources:
 
 | Source    | Stage    | Feature index                                         | Pick ID                                    |
 | --------- | -------- | ----------------------------------------------------- | ------------------------------------------ |
-| attribute | vertex   | `_batchid` (or `NVR_BATCH_ID_EXPR`)                   | the mesh's own per-vertex attribute        |
+| attribute | vertex   | `_batchid` (or `NVR_BATCH_ID_EXPR`)                   | the mesh's own attribute                   |
 | texture   | fragment | a feature ID texture texel (`USE_FEATURE_ID_TEXTURE`) | the internal `pickId` slot of this texture |
 
 `setFeatureIdTexture` (`batchTexture/featureIdTexture.ts`) switches a

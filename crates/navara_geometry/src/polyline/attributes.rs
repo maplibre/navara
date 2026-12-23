@@ -1,42 +1,44 @@
 use navara_core::EncodedVec3;
+use navara_math::Vec3;
 
-use crate::{
-    FloatAttribute, UintAttribute,
-    helpers::vec::{append_flatten_vec3_with_index, unpack_flatten_vec3},
-};
+use crate::{FloatAttribute, UintAttribute, helpers::vec::unpack_flatten_vec3};
 
 use super::{
-    constants::{LINE_LENGTH_HIGH_STEP, REFERENCE_INDICES},
-    helpers::{adjust_height, break_miter},
+    constants::{LINE_LENGTH_HIGH_STEP, REFERENCE_INDICES, VOLUME_BOX_CORNERS},
+    helpers::break_miter,
     segment_table::{LINE_SEGMENT_TEXELS, append_line_segment},
 };
 
+/// A flat polyline has one value per vertex in each attribute.
+///
+/// A volume polyline draws one box per segment, and every segment has the same
+/// box: `position` and the geometry's indices hold that one box, and the other
+/// attributes hold one value per segment, to be drawn instanced.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PolylineGeometryAttributes {
+    /// Flat polylines: the vertex positions, in the tile's units.
+    ///
+    /// Volume polylines: the eight corners of a segment's box (`volume_box`).
+    /// x: 0 at the segment's start and 1 at its end; y: height above the
+    /// segment in meters; z: 1 on the right side of the line and -1 on the
+    /// left.
     pub position: FloatAttribute,
-    pub start: Option<FloatAttribute>,
 
-    /// RTE (Relative To Eye) high-precision component of vertex positions.
-    /// Present when `use_rte = true` (e.g. GeoJSON polylines with large ECEF coordinates).
-    pub position_high: Option<FloatAttribute>,
-    /// RTE low-precision component of vertex positions.
-    pub position_low: Option<FloatAttribute>,
-    /// RTE high-precision component of segment start positions.
+    /// Volume polylines: the high part of the segment's start, relative to
+    /// eye (RTE).
     pub start_high: Option<FloatAttribute>,
-    /// RTE low-precision component of segment start positions.
+    /// The low part of the segment's start.
     pub start_low: Option<FloatAttribute>,
-    pub forward_offset: Option<FloatAttribute>,
-    /// RTE high-precision component of segment end positions (start + forward_offset).
+    /// Volume polylines: the high part of the segment's end.
     pub end_high: Option<FloatAttribute>,
-    /// RTE low-precision component of segment end positions.
+    /// The low part of the segment's end.
     pub end_low: Option<FloatAttribute>,
 
     /// xyz: segment start plane normal. w: the high part of the length so far
     /// along the line at the segment start, in meters — a multiple of
     /// `LINE_LENGTH_HIGH_STEP`.
     pub start_normal_and_length_high: Option<FloatAttribute>,
-    /// xyz: segment end plane normal. w: the segment length in meters, signed
-    /// positive on the right side of the line and negative on the left.
+    /// xyz: segment end plane normal. w: the segment length in meters.
     pub end_normal_and_segment_length: Option<FloatAttribute>,
     /// Volume polylines — xyz: right plane normal; w: the low part of the
     /// length so far along the line at the segment start, in meters.
@@ -46,9 +48,9 @@ pub struct PolylineGeometryAttributes {
     pub right_normal_and_line_length: FloatAttribute,
     pub batch_ids: Option<FloatAttribute>,
     pub batch_index: Option<UintAttribute>,
-    /// RTE volume polylines: the segment table, one entry of
-    /// `LINE_SEGMENT_TEXELS` texels per segment rather than a vertex
-    /// attribute. See `append_line_segment` for the layout.
+    /// Volume polylines: the segment table, one entry of
+    /// `LINE_SEGMENT_TEXELS` texels per segment rather than an attribute. See
+    /// `append_line_segment` for the layout.
     pub line_segments: Option<FloatAttribute>,
     /// Flat polylines, per vertex: `(high, low, line length, end mask)`.
     /// `high + low` is the distance along the original line, with `high` a
@@ -62,10 +64,9 @@ pub struct PolylineGeometryAttributes {
     pub line_distance_and_ends: Option<FloatAttribute>,
     /// Where each vertex lies along the whole line, as a fraction of its
     /// length (a gradient's progress). Flat polylines: one value per vertex.
-    /// Volume polylines: the progress at the segment's start and at its end,
-    /// on each of the segment's vertices, so the fragment interpolates by its
-    /// own place along the segment. `None` when the line's progress is
-    /// unknown.
+    /// Volume polylines: the progress at the segment's start and at its end, so
+    /// the fragment interpolates by its own place along the segment. `None`
+    /// when the line's progress is unknown.
     pub line_progress: Option<FloatAttribute>,
 }
 
@@ -78,16 +79,13 @@ impl PolylineGeometryAttributes {
         }
     }
 
-    pub fn with_batch_id_and_rte() -> Self {
+    /// The empty attributes a batch of volume polylines is appended to.
+    pub fn for_volume_batch() -> Self {
         Self {
-            start: Some(FloatAttribute::new(vec![], 3)),
-            forward_offset: Some(FloatAttribute::new(vec![], 3)),
             start_normal_and_length_high: Some(FloatAttribute::new(vec![], 4)),
             end_normal_and_segment_length: Some(FloatAttribute::new(vec![], 4)),
             batch_ids: Some(FloatAttribute::new(vec![], 1)),
             batch_index: Some(UintAttribute::new(vec![], 1)),
-            position_high: Some(FloatAttribute::new(vec![], 3)),
-            position_low: Some(FloatAttribute::new(vec![], 3)),
             start_high: Some(FloatAttribute::new(vec![], 3)),
             start_low: Some(FloatAttribute::new(vec![], 3)),
             end_high: Some(FloatAttribute::new(vec![], 3)),
@@ -102,12 +100,8 @@ impl Default for PolylineGeometryAttributes {
     fn default() -> Self {
         Self {
             position: FloatAttribute::new(vec![], 3),
-            position_high: None,
-            position_low: None,
-            start: None,
             start_high: None,
             start_low: None,
-            forward_offset: None,
             end_high: None,
             end_low: None,
             start_normal_and_length_high: None,
@@ -122,49 +116,42 @@ impl Default for PolylineGeometryAttributes {
     }
 }
 
-/// Encodes a Vec<f64> of 3D coordinates into high/low precision FloatAttributes
-/// # Arguments
-/// * `f64_coords` - Optional vector of f64 coordinates in [x, y, z, x, y, z, ...] format
-///
-/// # Returns
-/// A tuple of (Option<FloatAttribute>, Option<FloatAttribute>) for high and low components
-fn encode_f64_to_high_low(
-    f64_coords: Option<Vec<f64>>,
-) -> (Option<FloatAttribute>, Option<FloatAttribute>) {
-    let Some(coords) = f64_coords else {
-        return (None, None);
-    };
-
-    let mut high_values = Vec::with_capacity(coords.len());
-    let mut low_values = Vec::with_capacity(coords.len());
-
-    for i in (0..coords.len()).step_by(3) {
-        let encoded = EncodedVec3::encode_xyz(coords[i], coords[i + 1], coords[i + 2]);
-
-        high_values.push(encoded.high.x as f32);
-        high_values.push(encoded.high.y as f32);
-        high_values.push(encoded.high.z as f32);
-
-        low_values.push(encoded.low.x as f32);
-        low_values.push(encoded.low.y as f32);
-        low_values.push(encoded.low.z as f32);
+/// The corners of the box that every segment of a volume polyline is drawn
+/// with, in the order `REFERENCE_INDICES` names them. A ground line's box is a
+/// wall 1 m tall, whose bottom and top the vertex shader moves to the height
+/// range it covers; other lines have no height of their own.
+fn volume_box(clamp_to_ground: bool) -> FloatAttribute {
+    let top = if clamp_to_ground { 1. } else { 0. };
+    let mut corners = Vec::with_capacity(VOLUME_BOX_CORNERS * 3);
+    for side in [1., -1.] {
+        corners.extend_from_slice(&[
+            0., 0., side, // start bottom
+            1., 0., side, // end bottom
+            1., top, side, // end top
+            0., top, side, // start top
+        ]);
     }
+    FloatAttribute::new(corners, 3)
+}
 
-    (
-        Some(FloatAttribute::new(high_values, 3)),
-        Some(FloatAttribute::new(low_values, 3)),
-    )
+/// Appends a position as its high and low parts.
+fn push_encoded(high: &mut Vec<f32>, low: &mut Vec<f32>, position: Vec3) {
+    let encoded = EncodedVec3::encode(position);
+    high.extend([encoded.high.x, encoded.high.y, encoded.high.z].map(|v| v as f32));
+    low.extend([encoded.low.x, encoded.low.y, encoded.low.z].map(|v| v as f32));
+}
+
+/// Appends a plane normal with the scalar its fourth component carries.
+fn push_normal_and_scalar(attribute: &mut Vec<f32>, normal: Vec3, scalar: f64) {
+    attribute.extend([normal.x, normal.y, normal.z, scalar].map(|v| v as f32));
 }
 
 // Ref: https://github.com/CesiumGS/cesium/blob/165e0fb4fcc9a448b15de6a2df46db23c71fffda/packages/engine/Source/Core/GroundPolylineGeometry.js#L1055
-#[allow(clippy::too_many_arguments)]
 pub(super) fn generate_geometry_attributes(
-    bottom_positions_array: Vec<f64>,
-    top_positions_array: Vec<f64>,
-    normals_array: Vec<f64>,
-    _cartographics_array: Vec<f64>,
+    bottom_positions_array: &[f64],
+    top_positions_array: &[f64],
+    normals_array: &[f64],
     clamp_to_ground: bool,
-    use_rte: bool,
     // Whether the wall closes back on its first vertex, so the segment before
     // the first one is the last.
     closed_ring: bool,
@@ -173,71 +160,23 @@ pub(super) fn generate_geometry_attributes(
     wall_progress: Option<Vec<f64>>,
 ) -> (PolylineGeometryAttributes, Vec<u32>, f64) {
     let segment_count = bottom_positions_array.len() / 3 - 1;
-    let vertex_count = segment_count * 8;
-    let array_size_vec3 = vertex_count * 3;
-    let array_size_vec4 = vertex_count * 4;
-    let index_count = segment_count * 36;
 
-    let mut indices = vec![0; index_count];
-    let mut positions_array = vec![0.; vertex_count * 3];
-
-    // Keep f64 positions for RTE encoding if needed
-    let mut positions_f64 = if use_rte {
-        Some(Vec::with_capacity(vertex_count * 3))
-    } else {
-        None
-    };
-
-    let mut starts_array = vec![0.; array_size_vec3];
-    // Keep f64 starts for RTE encoding if needed
-    let mut starts_f64 = if use_rte {
-        Some(Vec::with_capacity(array_size_vec3))
-    } else {
-        None
-    };
-    let mut forward_offsets = vec![0.; array_size_vec3];
-    // Keep f64 ends for RTE encoding if needed (for calculating offset in shader)
-    let mut ends_f64 = if use_rte {
-        Some(Vec::with_capacity(array_size_vec3))
-    } else {
-        None
-    };
-    let mut line_segments = if use_rte {
-        Some(Vec::with_capacity(segment_count * LINE_SEGMENT_TEXELS * 4))
-    } else {
-        None
-    };
-    let mut line_progress = wall_progress
-        .as_ref()
-        .map(|_| Vec::with_capacity(vertex_count * 2));
-    let mut start_normal_and_length_high = vec![0.; array_size_vec4];
-    let mut end_normal_and_segment_length = vec![0.; array_size_vec4];
-    let mut right_normal_and_line_length = vec![0.; array_size_vec4];
-
-    // let cartographics_length_full = cartographics_array.len();
-    // let cartographics_length = cartographics_length_full / 2;
-
-    // For calculating the terrain height
-    // let start_cartographic: LLE<f32, Radians> =
-    //     LLE::from_float(cartographics_array[0], cartographics_array[1], 0.);
-    // let end_cartographic: LLE<f32, Radians> = LLE::from_float(
-    //     cartographics_array[cartographics_length_full - 2],
-    //     cartographics_array[cartographics_length_full - 1],
-    //     0.,
-    // );
-
-    // Generates segments
+    let mut start_high = Vec::with_capacity(segment_count * 3);
+    let mut start_low = Vec::with_capacity(segment_count * 3);
+    let mut end_high = Vec::with_capacity(segment_count * 3);
+    let mut end_low = Vec::with_capacity(segment_count * 3);
+    let mut start_normal_and_length_high = Vec::with_capacity(segment_count * 4);
+    let mut end_normal_and_segment_length = Vec::with_capacity(segment_count * 4);
+    let mut right_normal_and_line_length = Vec::with_capacity(segment_count * 4);
+    let mut line_segments = Vec::with_capacity(segment_count * LINE_SEGMENT_TEXELS * 4);
 
     let mut index = 3;
 
-    let mut end_bottom = unpack_flatten_vec3(&bottom_positions_array, 0);
-    let mut end_top = unpack_flatten_vec3(&top_positions_array, 0);
-    let mut end_geometry_normal = unpack_flatten_vec3(&normals_array, 0);
+    let mut end_bottom = unpack_flatten_vec3(bottom_positions_array, 0);
+    let mut end_top = unpack_flatten_vec3(top_positions_array, 0);
+    let mut end_geometry_normal = unpack_flatten_vec3(normals_array, 0);
 
     let mut length_so_far: f64 = 0.;
-
-    // For the bounding sphere
-    // let mut sum_heights = 0.;
 
     let mut miter_broken = None;
 
@@ -247,22 +186,17 @@ pub(super) fn generate_geometry_attributes(
     // corner opens up again.
     if closed_ring && segment_count >= 2 {
         let last = segment_count * 3;
-        let seam_normal = unpack_flatten_vec3(&normals_array, last);
+        let seam_normal = unpack_flatten_vec3(normals_array, last);
         miter_broken = break_miter(
             seam_normal,
-            unpack_flatten_vec3(&bottom_positions_array, last - 3),
-            unpack_flatten_vec3(&bottom_positions_array, last),
-            unpack_flatten_vec3(&top_positions_array, last),
+            unpack_flatten_vec3(bottom_positions_array, last - 3),
+            unpack_flatten_vec3(bottom_positions_array, last),
+            unpack_flatten_vec3(top_positions_array, last),
         );
         if let Some(broken) = miter_broken {
             end_geometry_normal = broken;
         }
     }
-
-    let reference_indices_length = REFERENCE_INDICES.len();
-
-    let mut vec3s_write_index = 0;
-    let mut vec4s_write_index = 0;
 
     for segment in 0..segment_count {
         let start_bottom = end_bottom;
@@ -273,9 +207,9 @@ pub(super) fn generate_geometry_attributes(
             start_geometry_normal = -start_geometry_normal;
         }
 
-        end_bottom = unpack_flatten_vec3(&bottom_positions_array, index);
-        end_top = unpack_flatten_vec3(&top_positions_array, index);
-        end_geometry_normal = unpack_flatten_vec3(&normals_array, index);
+        end_bottom = unpack_flatten_vec3(bottom_positions_array, index);
+        end_top = unpack_flatten_vec3(top_positions_array, index);
+        end_geometry_normal = unpack_flatten_vec3(normals_array, index);
 
         miter_broken = break_miter(end_geometry_normal, start_bottom, end_bottom, end_top);
         if let Some(miter_broken) = miter_broken {
@@ -286,7 +220,7 @@ pub(super) fn generate_geometry_attributes(
          * Geometry descriptors of a "line on terrain,"
          * as opposed to the "shadow volume used to draw
          * the line on terrain":
-         * - position of start + offset to end
+         * - positions of start and end
          * - start, end, and right-facing planes
          * - segment length and length so far along the line, in meters
          ****************************************/
@@ -296,20 +230,17 @@ pub(super) fn generate_geometry_attributes(
             (length_so_far / LINE_LENGTH_HIGH_STEP).floor() * LINE_LENGTH_HIGH_STEP;
         let length_so_far_low = length_so_far - length_so_far_high;
 
-        if let Some(ref mut table) = line_segments {
-            append_line_segment(
-                table,
-                start_bottom,
-                end_bottom,
-                length_so_far_high,
-                length_so_far_low,
-                segment,
-                closed_ring,
-            );
-        }
+        append_line_segment(
+            &mut line_segments,
+            start_bottom,
+            end_bottom,
+            length_so_far_high,
+            length_so_far_low,
+            segment,
+            closed_ring,
+        );
 
-        let forward_offset = end_bottom - start_bottom;
-        let forward = forward_offset.normalize();
+        let forward = (end_bottom - start_bottom).normalize();
 
         let start_up = (start_top - start_bottom).normalize();
         let right_normal = forward.cross(start_up).normalize();
@@ -319,192 +250,304 @@ pub(super) fn generate_geometry_attributes(
         let end_up = (end_top - end_bottom).normalize();
         let end_plane_normal = end_geometry_normal.cross(end_up).normalize();
 
-        // Adjust height for actual rendering
-        // The actual height is updated by shader uniform.
-        let min_height = 0.;
-        let max_height = if clamp_to_ground { 1. } else { 0. };
-
-        let (adjust_height_start_bottom, adjust_height_start_top) =
-            adjust_height(start_bottom, start_top, min_height, max_height);
-        let (adjust_height_end_bottom, adjust_height_end_top) =
-            adjust_height(end_bottom, end_top, min_height, max_height);
-
-        // Pack
-        for j in 0..8 {
-            let vec4_index = vec4s_write_index + j * 4;
-            let vec3_index = vec3s_write_index + j * 3;
-            let w_index = vec4_index + 3;
-
-            let right_plane_side = if j < 4 { 1. } else { -1. };
-
-            append_flatten_vec3_with_index(&mut starts_array, &start_bottom, vec3_index);
-            // Store f64 start for RTE encoding using unadjusted coordinates
-            // CRITICAL: start/end are used for plane calculations in shader, must use original coords
-            if let Some(ref mut f64_starts) = starts_f64 {
-                f64_starts.push(start_bottom.x);
-                f64_starts.push(start_bottom.y);
-                f64_starts.push(start_bottom.z);
-            }
-            append_flatten_vec3_with_index(&mut forward_offsets, &forward_offset, vec3_index);
-            // Store f64 end for RTE encoding (end = start + forward_offset)
-            // CRITICAL: Must use unadjusted coordinates for plane calculations
-            if let Some(ref mut f64_ends) = ends_f64 {
-                f64_ends.push(end_bottom.x);
-                f64_ends.push(end_bottom.y);
-                f64_ends.push(end_bottom.z);
-            }
-            append_flatten_vec3_with_index(
-                &mut start_normal_and_length_high,
-                &start_plane_normal,
-                vec4_index,
-            );
-            start_normal_and_length_high[w_index] = length_so_far_high as f32;
-
-            append_flatten_vec3_with_index(
-                &mut end_normal_and_segment_length,
-                &end_plane_normal,
-                vec4_index,
-            );
-            end_normal_and_segment_length[w_index] = (segment_length * right_plane_side) as f32;
-
-            append_flatten_vec3_with_index(
-                &mut right_normal_and_line_length,
-                &right_normal,
-                vec4_index,
-            );
-            right_normal_and_line_length[w_index] = length_so_far_low as f32;
-        }
-
-        if let (Some(progress), Some(wall_progress)) = (line_progress.as_mut(), &wall_progress) {
-            let segment_progress = [
-                wall_progress[segment] as f32,
-                wall_progress[segment + 1] as f32,
-            ];
-            for _ in 0..8 {
-                progress.extend_from_slice(&segment_progress);
-            }
-        }
-
-        if let Some(ref mut f64_positions) = positions_f64 {
-            // 8 vertices per segment (repeated positions for each corner)
-            // Use adjusted coordinates so that the wall is collapsed when clampToGround=false
-            // (matching the non-RTE positions_array). The shader's height extrusion uniform
-            // will add the correct height on top of these positions.
-            f64_positions.extend_from_slice(&[
-                adjust_height_start_bottom.x,
-                adjust_height_start_bottom.y,
-                adjust_height_start_bottom.z,
-                adjust_height_end_bottom.x,
-                adjust_height_end_bottom.y,
-                adjust_height_end_bottom.z,
-                adjust_height_end_top.x,
-                adjust_height_end_top.y,
-                adjust_height_end_top.z,
-                adjust_height_start_top.x,
-                adjust_height_start_top.y,
-                adjust_height_start_top.z,
-                adjust_height_start_bottom.x,
-                adjust_height_start_bottom.y,
-                adjust_height_start_bottom.z,
-                adjust_height_end_bottom.x,
-                adjust_height_end_bottom.y,
-                adjust_height_end_bottom.z,
-                adjust_height_end_top.x,
-                adjust_height_end_top.y,
-                adjust_height_end_top.z,
-                adjust_height_start_top.x,
-                adjust_height_start_top.y,
-                adjust_height_start_top.z,
-            ]);
-        }
-
-        append_flatten_vec3_with_index(
-            &mut positions_array,
-            &adjust_height_start_bottom,
-            vec3s_write_index,
+        push_encoded(&mut start_high, &mut start_low, start_bottom);
+        push_encoded(&mut end_high, &mut end_low, end_bottom);
+        push_normal_and_scalar(
+            &mut start_normal_and_length_high,
+            start_plane_normal,
+            length_so_far_high,
         );
-        append_flatten_vec3_with_index(
-            &mut positions_array,
-            &adjust_height_end_bottom,
-            vec3s_write_index + 3,
+        push_normal_and_scalar(
+            &mut end_normal_and_segment_length,
+            end_plane_normal,
+            segment_length,
         );
-        append_flatten_vec3_with_index(
-            &mut positions_array,
-            &adjust_height_end_top,
-            vec3s_write_index + 6,
-        );
-        append_flatten_vec3_with_index(
-            &mut positions_array,
-            &adjust_height_start_top,
-            vec3s_write_index + 9,
-        );
-
-        // TODO: Calculate the nudge here.
-
-        append_flatten_vec3_with_index(
-            &mut positions_array,
-            &adjust_height_start_bottom,
-            vec3s_write_index + 12,
-        );
-        append_flatten_vec3_with_index(
-            &mut positions_array,
-            &adjust_height_end_bottom,
-            vec3s_write_index + 15,
-        );
-        append_flatten_vec3_with_index(
-            &mut positions_array,
-            &adjust_height_end_top,
-            vec3s_write_index + 18,
-        );
-        append_flatten_vec3_with_index(
-            &mut positions_array,
-            &adjust_height_start_top,
-            vec3s_write_index + 21,
+        push_normal_and_scalar(
+            &mut right_normal_and_line_length,
+            right_normal,
+            length_so_far_low,
         );
 
         index += 3;
-
-        vec3s_write_index += 24;
-        vec4s_write_index += 32;
         length_so_far += segment_length;
     }
 
-    index = 0;
-    let mut index_offset = 0;
-    for _ in 0..segment_count {
-        for j in 0..reference_indices_length {
-            indices[index + j] = REFERENCE_INDICES[j] + index_offset;
-        }
-        index_offset += 8;
-        index += reference_indices_length;
-    }
-
-    // Encode positions as high/low for RTE if requested
-    let (position_high, position_low) = encode_f64_to_high_low(positions_f64);
-    let (start_high, start_low) = encode_f64_to_high_low(starts_f64);
-    let (end_high, end_low) = encode_f64_to_high_low(ends_f64);
+    let line_progress = wall_progress.map(|progress| {
+        progress
+            .windows(2)
+            .flat_map(|ends| [ends[0] as f32, ends[1] as f32])
+            .collect()
+    });
 
     let attributes = PolylineGeometryAttributes {
-        position: FloatAttribute::new(positions_array, 3),
-        position_high,
-        position_low,
-        start: Some(FloatAttribute::new(starts_array, 3)),
-        start_high,
-        start_low,
-        forward_offset: Some(FloatAttribute::new(forward_offsets, 3)),
-        end_high,
-        end_low,
+        position: volume_box(clamp_to_ground),
+        start_high: Some(FloatAttribute::new(start_high, 3)),
+        start_low: Some(FloatAttribute::new(start_low, 3)),
+        end_high: Some(FloatAttribute::new(end_high, 3)),
+        end_low: Some(FloatAttribute::new(end_low, 3)),
         start_normal_and_length_high: Some(FloatAttribute::new(start_normal_and_length_high, 4)),
         end_normal_and_segment_length: Some(FloatAttribute::new(end_normal_and_segment_length, 4)),
         right_normal_and_line_length: FloatAttribute::new(right_normal_and_line_length, 4),
         batch_ids: None,
         batch_index: None,
-        line_segments: line_segments.map(|table| FloatAttribute::new(table, 4)),
+        line_segments: Some(FloatAttribute::new(line_segments, 4)),
         line_distance_and_ends: None,
         line_progress: line_progress.map(|progress| FloatAttribute::new(progress, 2)),
     };
 
-    // TODO: Bounding sphere
+    (attributes, REFERENCE_INDICES.to_vec(), length_so_far)
+}
 
-    (attributes, indices, length_so_far)
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    use super::*;
+    use crate::polyline::constants::WALL_INITIAL_MAX_HEIGHT;
+
+    /// The seed of PR runs; a deep run sets `PROPTEST_RNG_SEED`.
+    const PR_SEED: u64 = 11;
+
+    fn config() -> ProptestConfig {
+        let mut config = ProptestConfig::default();
+        if config.rng_seed == RngSeed::Random {
+            config.rng_seed = RngSeed::Fixed(PR_SEED);
+        }
+        config
+    }
+
+    /// The wall `generate_geometry_attributes` takes: bottom and top
+    /// positions, and the normal at each vertex, which points to the right of
+    /// the line and splits the turn there in half.
+    #[derive(Clone, Debug)]
+    struct Wall {
+        bottoms: Vec<f64>,
+        tops: Vec<f64>,
+        normals: Vec<f64>,
+        up: Vec3,
+        closed_ring: bool,
+    }
+
+    impl Wall {
+        fn bottom(&self, vertex: usize) -> Vec3 {
+            unpack_flatten_vec3(&self.bottoms, vertex * 3)
+        }
+
+        fn segment_count(&self) -> usize {
+            self.bottoms.len() / 3 - 1
+        }
+
+        fn direction(&self, segment: usize) -> Vec3 {
+            (self.bottom(segment + 1) - self.bottom(segment)).normalize()
+        }
+
+        fn build(&self, clamp_to_ground: bool) -> PolylineGeometryAttributes {
+            let (attributes, indices, _) = generate_geometry_attributes(
+                &self.bottoms,
+                &self.tops,
+                &self.normals,
+                clamp_to_ground,
+                self.closed_ring,
+                None,
+            );
+            assert_eq!(indices, REFERENCE_INDICES);
+            attributes
+        }
+    }
+
+    fn flatten(points: &[Vec3]) -> Vec<f64> {
+        points.iter().flat_map(|p| p.to_array()).collect()
+    }
+
+    /// Open lines and closed rings around a point of the globe: steps of 1 m
+    /// to 10 km in the plane under it, turning by anything but straight back,
+    /// so past the 120 degrees at which the miter breaks too.
+    fn walls() -> impl Strategy<Value = Wall> {
+        let steps = prop::collection::vec((1.0..10_000.0f64, -3.0..3.0f64), 1..6);
+        let line = ((-1.4..1.4f64), (-3.1..3.1f64), steps, any::<bool>());
+        line.prop_filter_map("a ring's seam turns straight back", |line| {
+            let (lat, lng, steps, ring) = line;
+            let up = Vec3::new(lat.cos() * lng.cos(), lat.cos() * lng.sin(), lat.sin());
+            let east = Vec3::new(-lng.sin(), lng.cos(), 0.);
+            let north = up.cross(east);
+            let mut heading = 0.;
+            let mut position = up * 6_378_137.;
+            let mut bottoms = vec![position];
+            for (length, turn) in steps {
+                heading += turn;
+                position += (east * f64::cos(heading) + north * f64::sin(heading)) * length;
+                bottoms.push(position);
+            }
+            let closed_ring = ring && bottoms.len() > 2;
+            if closed_ring {
+                bottoms.push(bottoms[0]);
+            }
+            let directions: Vec<Vec3> = bottoms
+                .windows(2)
+                .map(|ends| (ends[1] - ends[0]).normalize())
+                .collect();
+            let last = directions.len();
+            let normals = (0..bottoms.len())
+                .map(|vertex| {
+                    let (before, after) = match vertex {
+                        _ if closed_ring && (vertex == 0 || vertex == last) => (last - 1, 0),
+                        0 => (0, 0),
+                        _ if vertex == last => (last - 1, last - 1),
+                        _ => (vertex - 1, vertex),
+                    };
+                    let along = directions[before] + directions[after];
+                    (along.length() > 0.05).then(|| along.cross(up).normalize())
+                })
+                .collect::<Option<Vec<Vec3>>>()?;
+            let tops: Vec<Vec3> = bottoms
+                .iter()
+                .map(|bottom| *bottom + up * WALL_INITIAL_MAX_HEIGHT)
+                .collect();
+            Some(Wall {
+                bottoms: flatten(&bottoms),
+                tops: flatten(&tops),
+                normals: flatten(&normals),
+                up,
+                closed_ring,
+            })
+        })
+    }
+
+    fn normal(attribute: &FloatAttribute, segment: usize) -> Vec3 {
+        let at = |i: usize| f64::from(attribute.data[segment * 4 + i]);
+        Vec3::new(at(0), at(1), at(2))
+    }
+
+    fn vec3(high: &FloatAttribute, low: &FloatAttribute, entry: usize) -> Vec3 {
+        let at = |a: &FloatAttribute, i: usize| f64::from(a.data[entry * 3 + i]);
+        Vec3::new(
+            at(high, 0) + at(low, 0),
+            at(high, 1) + at(low, 1),
+            at(high, 2) + at(low, 2),
+        )
+    }
+
+    /// The corners a segment's box has in the world, computed from the wall
+    /// alone: right side then left side, each start bottom, end bottom, end
+    /// top, start top, with the top 1 m up for a ground line.
+    fn segment_corners(wall: &Wall, segment: usize, clamp_to_ground: bool) -> [(Vec3, f64); 8] {
+        let start = wall.bottom(segment);
+        let end = wall.bottom(segment + 1);
+        let up = if clamp_to_ground { wall.up } else { Vec3::ZERO };
+        let side = |s: f64| [(start, s), (end, s), (end + up, s), (start + up, s)];
+        let [a, b, c, d] = side(1.);
+        let [e, f, g, h] = side(-1.);
+        [a, b, c, d, e, f, g, h]
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+
+        /// Placing the one box on each segment gives the eight corners of that
+        /// segment's volume, in the order the indices name them.
+        #[test]
+        fn the_box_placed_on_a_segment_is_the_segments_volume(
+            wall in walls(),
+            clamp_to_ground in any::<bool>(),
+        ) {
+            let attributes = wall.build(clamp_to_ground);
+            let corners = attributes.position.data.as_chunks::<3>().0;
+            prop_assert_eq!(corners.len(), 8);
+
+            let (start_high, start_low) =
+                (attributes.start_high.unwrap(), attributes.start_low.unwrap());
+            let (end_high, end_low) = (attributes.end_high.unwrap(), attributes.end_low.unwrap());
+            for segment in 0..wall.segment_count() {
+                let expected = segment_corners(&wall, segment, clamp_to_ground);
+                for ([along, height, side], (position, expected_side)) in
+                    corners.iter().zip(expected)
+                {
+                    let base = if *along == 0. {
+                        vec3(&start_high, &start_low, segment)
+                    } else {
+                        vec3(&end_high, &end_low, segment)
+                    };
+                    let placed = base + wall.up * f64::from(*height);
+                    // The high and low parts keep a position to centimeters.
+                    prop_assert!(placed.distance(position) < 0.02, "{placed} != {position}");
+                    prop_assert_eq!(f64::from(*side), expected_side);
+                }
+            }
+        }
+
+        /// The start and end planes are vertical and face into the segment,
+        /// which the fragment shader cuts the volume with. Two segments meet
+        /// on one plane, a ring's seam included: the one that splits the turn
+        /// in half or, past the turn that breaks the miter, the one across it.
+        /// The right normal points right, and the lengths add up.
+        #[test]
+        fn a_segment_is_cut_by_the_planes_it_shares_with_its_neighbors(wall in walls()) {
+            const ROUNDING: f64 = 1e-5;
+            let attributes = wall.build(false);
+            let starts = attributes.start_normal_and_length_high.unwrap();
+            let ends = attributes.end_normal_and_segment_length.unwrap();
+            let rights = attributes.right_normal_and_line_length;
+            let count = wall.segment_count();
+            let mut length_so_far = 0.;
+            for segment in 0..count {
+                let direction = wall.direction(segment);
+                let (start, end) = (normal(&starts, segment), normal(&ends, segment));
+                prop_assert!(start.dot(direction) > 0.1, "start plane {start}");
+                prop_assert!(end.dot(direction) < -0.1, "end plane {end}");
+                prop_assert!(start.dot(wall.up).abs() < ROUNDING);
+                prop_assert!(end.dot(wall.up).abs() < ROUNDING);
+
+                let right = normal(&rights, segment);
+                prop_assert!(right.distance(direction.cross(wall.up)) < ROUNDING);
+
+                let w = segment * 4 + 3;
+                let length = wall.bottom(segment).distance(wall.bottom(segment + 1));
+                prop_assert!((f64::from(ends.data[w]) - length).abs() < 0.01);
+                let so_far = f64::from(starts.data[w]) + f64::from(rights.data[w]);
+                prop_assert!((so_far - length_so_far).abs() < 0.01);
+                length_so_far += length;
+
+                let next = if segment + 1 < count {
+                    segment + 1
+                } else if wall.closed_ring {
+                    0
+                } else {
+                    // An open line ends square.
+                    prop_assert!(end.distance(-direction) < ROUNDING);
+                    continue;
+                };
+                let next_start = normal(&starts, next);
+                prop_assert!(
+                    end.cross(next_start).length() < ROUNDING,
+                    "{end} and {next_start} are two planes"
+                );
+                let cos_turn = direction.dot(wall.direction(next));
+                let miter = unpack_flatten_vec3(&wall.normals, (segment + 1) * 3);
+                if cos_turn > -0.49 {
+                    prop_assert!(end.dot(miter).abs() < ROUNDING, "not the miter plane");
+                } else if cos_turn < -0.51 {
+                    prop_assert!(end.dot(miter).abs() > 1. - ROUNDING, "miter not broken");
+                }
+            }
+        }
+
+        /// A segment costs 96 bytes besides its batch ids, its dash table entry
+        /// and its gradient progress, and the box is stored once.
+        #[test]
+        fn a_segment_is_stored_once(wall in walls()) {
+            let attributes = wall.build(false);
+            let per_segment = [
+                attributes.start_high.unwrap(),
+                attributes.start_low.unwrap(),
+                attributes.end_high.unwrap(),
+                attributes.end_low.unwrap(),
+                attributes.start_normal_and_length_high.unwrap(),
+                attributes.end_normal_and_segment_length.unwrap(),
+                attributes.right_normal_and_line_length,
+            ];
+            let bytes: usize = per_segment.iter().map(|a| a.data.len() * 4).sum();
+            prop_assert_eq!(bytes, wall.segment_count() * 96);
+        }
+    }
 }

@@ -87,13 +87,12 @@ Write one when the claim is decided by the driver, not by JS:
   supplies a whole `ShaderMaterial` shader, declaring only "shader", has
   no unit transform and no depth clone). An enhancer whose mesh styles
   features through a batch texture names its support (`batchSupport`), and
-  each case compiles again with every attribute of it written; a props
-  case its mesh never styles with one leaves it out (`batchOmits`). A
-  `ShaderMaterial` Navara builds
-  for its own work (a copy pass, picking, a bake) is drawn once through its
-  class in `internalShaders.browser.test.ts`. Compile every variant a scene
-  draws: a define the test never sets leaves its branch uncompiled, and a
-  case that links no program proves nothing.
+  each case compiles again with every attribute of it written. A
+  `ShaderMaterial` Navara builds for its own work (a copy pass, picking, a
+  bake) is drawn once through its class in
+  `internalShaders.browser.test.ts`. Compile every variant a scene draws: a
+  define the test never sets leaves its branch uncompiled, and a case that
+  links no program proves nothing.
 - **A mesh descriptor's shaders**: its `createMesh()` calls a function of
   the config and a `ShaderEnv`, and its cases (`defineMeshShaderCases`,
   one per config whose shader differs, with the pass keys it draws in)

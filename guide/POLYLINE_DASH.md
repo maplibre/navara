@@ -71,7 +71,7 @@ The shaders need each fragment's distance along the line. The geometry builders
 | Path | Where | Unit |
 | --- | --- | --- |
 | Flat (draped) | `right_normal_and_line_length.z` from the clipped line's start, and `line_distance_and_ends.xy` (high, low) from the original line's start, per point | the tile-normalized units of `position` |
-| Volume | per segment: length in `end_normal….w` (sign = side), length so far split into `start_normal_and_length_high.w` (high) + `right_normal….w` (low) | meters |
+| Volume | per segment: length in `end_normal….w`, length so far split into `start_normal_and_length_high.w` (high) + `right_normal….w` (low) | meters |
 
 - **Flat**: vertices are shared between segments, so a closed ring's closing
   segment ends on copies of the seam vertices that carry the full length. The
@@ -95,11 +95,11 @@ The shaders need each fragment's distance along the line. The geometry builders
 - **Volume segment table**: the geometry builder writes one entry per
   segment (`append_line_segment`: start high and start low with the length
   so far, end − start with the segment's position in its line, from the f64
-  positions) into the RTE geometry's `line_segments`, which travels with the
-  vertex buffers and which batching concatenates like them. The frontend
+  positions) into the geometry's `line_segments`, which travels with the
+  per-segment attributes and which batching concatenates like them. The frontend
   wraps it in a texture that drops its CPU copy once uploaded
   (`createLineSegmentTextureReleasedOnUpload`). A fragment finds its entry
-  from `gl_VertexID / 8`.
+  from `gl_InstanceID`: a segment is one instance of the geometry's box.
 - The position in the line counts the segments before this one, so it is
   relative and survives concatenation: zero starts an open line, which is how
   the table separates the lines of a batched mesh, and a closed ring stores
@@ -108,8 +108,8 @@ The shaders need each fragment's distance along the line. The geometry builders
   increase along the line, for the segment holding any length.
 - **Gradients read a progress baked into the geometry.** The geometry
   builders write `line_progress` (`nvr_lineProgress`): per vertex on the
-  flat path, and per segment (the progress at its start and end, on each of
-  its eight vertices) on the volume path, where the fragment interpolates by
+  flat path, and per segment (the progress at its start and end) on the
+  volume path, where the fragment interpolates by
   its distance along the segment. A `PolylineMeshDesc` measures it by its
   own length (`LineProgress::Length`, the length `lineLength` reports). A
   layer line measures it as MapLibre's `line-progress`
@@ -120,7 +120,7 @@ The shaders need each fragment's distance along the line. The geometry builders
   Web Mercator length taken before simplification (`TileLine::progress`); the
   range travels to the builder per line as `line_progress`, beside the line's
   `PolylineFlags`, and the builder spreads it over the piece by its own length. A polygon
-  outline has no progress: its vertices carry `-1`, which the shaders draw
+  outline has no progress: its entries are `-1`, which the shaders draw
   with the gradient's color at progress 0 (`nvr_uLineGradientStart`), as
   MapLibre does. Vector tiles and `geojson` sources without `lineMetrics`
   build, send and keep no progress (`GeometryGroups::line_metrics` off, an
@@ -299,11 +299,10 @@ without a cut at the tile edge. The phase uses the same integer reduction as the
   millimeter) of the previous one's: the volume is built at fixed heights,
   so a vertical step would make a zero-length segment, and so would two
   coordinates of one point (longitudes ±180°, a pole).
-- **Eight volume vertices per segment, in segment order.** A fragment reads
-  its segment table entry at `gl_VertexID / 8`, and nothing checks that the
-  entry is its own: the builder's vertex layout, and batching's
-  concatenation of the vertices and `line_segments`, must keep the two in
-  step.
+- **One volume instance per segment, in segment order.** A fragment reads
+  its segment table entry at `gl_InstanceID`, and the shader cannot check
+  that the entry is its own: the builder and batching must keep the
+  per-segment attributes and `line_segments` in step.
 - **The dash math uses the drawn width.** That is the width clamped to
   `maxWidth`, which is what the volume is built to. The ground fragment test
   cuts the volume to the same clamped width.

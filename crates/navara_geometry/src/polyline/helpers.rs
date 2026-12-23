@@ -4,8 +4,6 @@ use radians::{Angle, Degrees, Radians};
 
 use crate::helpers::vec::{direction, get_position, tangent_direction};
 
-use super::constants::{WALL_INITIAL_MAX_HEIGHT, WALL_INITIAL_MIN_HEIGHT};
-
 pub fn compute_right_normal(
     start: &LLE<f64, Radians>,
     end: &LLE<f64, Radians>,
@@ -135,32 +133,19 @@ pub fn break_miter(
     None
 }
 
-pub fn adjust_height(bottom: Vec3, top: Vec3, min_height: f64, max_height: f64) -> (Vec3, Vec3) {
-    let adjust_height_normal = (top - bottom).normalize();
-
-    let distance_for_bottom = min_height - WALL_INITIAL_MIN_HEIGHT;
-    let adjust_height_offset = adjust_height_normal * distance_for_bottom;
-    let adjust_height_bottom = bottom + adjust_height_offset;
-
-    let distance_for_top = max_height - WALL_INITIAL_MAX_HEIGHT;
-    let adjust_height_offset = adjust_height_normal * distance_for_top;
-
-    let adjust_height_top = top + adjust_height_offset;
-
-    (adjust_height_bottom, adjust_height_top)
-}
-
 #[cfg(test)]
 mod test {
+    // test-floor: the removed case checked adjust_height, which no longer exists
+
     use std::f64::consts::PI;
 
     use approx::assert_abs_diff_eq;
     use navara_core::{LLE, WGS84_64};
-    use navara_math::{AbsDiffEqVec3, EPSILON4, EPSILON7, Vec3};
+    use navara_math::{AbsDiffEqVec3, EPSILON7, Vec3};
 
     use crate::polyline::{constants::WALL_INITIAL_MAX_HEIGHT, helpers::break_miter};
 
-    use super::{adjust_height, compute_right_normal};
+    use super::compute_right_normal;
 
     #[test]
     fn it_should_compute_right_normal() {
@@ -206,16 +191,5 @@ mod test {
             Vec3::new(1., 1., 0.),
         );
         assert!(result.is_none());
-    }
-
-    #[test]
-    fn it_should_adjust_height() {
-        let (bottom, top) = adjust_height(Vec3::ZERO, Vec3::ONE, 0., 1.);
-        assert_eq!(bottom, Vec3::ZERO);
-        assert_abs_diff_eq!(
-            AbsDiffEqVec3(top),
-            AbsDiffEqVec3(Vec3::new(-575.7729, -575.7729, -575.7729)),
-            epsilon = Vec3::new(EPSILON4, EPSILON4, EPSILON4)
-        );
     }
 }

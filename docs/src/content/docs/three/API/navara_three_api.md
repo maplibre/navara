@@ -1250,7 +1250,17 @@ function buildPolylineGeometry(
 
 **Returns:**
 
-The vertex attributes of the line volume (`position`, the RTE encoded `positionHigh` / `positionLow`, `startHigh` / `startLow`, `endHigh` / `endLow`, `startNormalAndLengthHigh`, `endNormalAndSegmentLength`, `rightNormalAndLineLength`), `lineSegments`, `indices` and the geographic `extent` in degrees. `lineSegments` is the table a dash pattern reads its segments from, three RGBA float texels per segment, which the shader samples as a texture rather than a vertex attribute. Returns `undefined` when fewer than two distinct positions remain. Throws when `material` is not a valid polyline material.
+One box and the values of each segment of the line, to be drawn instanced with one instance per segment.
+
+- `position` and `indices`: the box. `x` of a corner is `0` at the segment's start and `1` at its end, `y` is its height above the segment in meters (`1` on the top of a `clampToGround` line, otherwise `0`), and `z` is `1` on the right side of the line and `-1` on the left
+- `startHigh` / `startLow`, `endHigh` / `endLow`: the RTE encoded ends of each segment
+- `startNormalAndLengthHigh`, `endNormalAndSegmentLength`, `rightNormalAndLineLength`: the normals of the planes that bound each segment, with its lengths along the line in meters in `w`
+- `lineProgress`: the progress along the line at each segment's start and end, from `0` to `1`
+- `lineSegments`: the table a dash pattern reads its segments from, three RGBA float texels per segment, which the shader samples as a texture rather than an attribute
+- `lineLength`: the length of the line in meters
+- `extent`: the geographic bounding box in degrees
+
+Returns `undefined` when fewer than two distinct positions remain. Throws when `material` is not a valid polyline material.
 
 **Example:**
 

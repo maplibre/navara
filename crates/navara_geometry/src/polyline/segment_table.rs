@@ -14,8 +14,8 @@ pub const LINE_SEGMENT_TEXELS: usize = 3;
 /// line, `n`, stored as `-(n + 1)` when the line is a closed ring. It is
 /// relative, so tables stay valid when batching concatenates them.
 ///
-/// Entries follow the geometry's segments, eight vertices each, so a vertex's
-/// entry is its index divided by eight.
+/// Entries follow the geometry's segments, so an instance's entry is at its
+/// own index.
 pub(super) fn append_line_segment(
     table: &mut Vec<f32>,
     start: Vec3,

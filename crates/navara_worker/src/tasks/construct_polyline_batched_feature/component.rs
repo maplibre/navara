@@ -34,7 +34,7 @@ pub struct ConstructPolylineBatchedFeatureResult {
 impl FreeResultBuffers for ConstructPolylineBatchedFeatureResult {
     fn remove_from_buf(&self, buf: &mut BufferStore) {
         // `remove_buffers` takes `&mut self` but the geometry holds only
-        // handles, so cloning is cheap. The returned batch ids are per-vertex
+        // handles, so cloning is cheap. The returned batch ids are per-entry
         // copies owned by the delegator feature — see `FreeResultBuffers`.
         self.geometry.clone().remove_buffers(buf);
     }
@@ -69,12 +69,8 @@ mod test {
                     data: buf.new_f32(vec![0.]),
                     size: 3,
                 },
-                position_high: None,
-                position_low: None,
-                start: None,
                 start_high: None,
                 start_low: None,
-                forward_offset: None,
                 end_high: None,
                 end_low: None,
                 start_normal_and_length_high: None,

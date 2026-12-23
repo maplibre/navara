@@ -4,6 +4,7 @@ import {
   buildPolylineGeometry,
   polylineGroundVolume,
   createPolylineMaterialEnhancer,
+  createVolumeLineGeometry,
   packLineGradient,
   SOLID_DASH_ROW,
   setupRTECallback,
@@ -22,19 +23,15 @@ import {
 } from "@navaramap/three";
 import type { LineString } from "geojson";
 import {
-  BufferAttribute,
   BufferGeometry,
   type DataTexture,
+  InstancedBufferAttribute,
   Matrix4,
   ShaderMaterial,
   type Object3DEventMap,
 } from "three";
 
-import {
-  FeatureMesh,
-  releaseFeatureMaterial,
-  setBatchIdAttribute,
-} from "./featureMeshes";
+import { FeatureMesh, releaseFeatureMaterial } from "./featureMeshes";
 import {
   buildPositions,
   POSITION_KEYS,
@@ -480,7 +477,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     }
     geometry.setAttribute(
       "nvr_lineProgress",
-      new BufferAttribute(this.lineProgress, 2),
+      new InstancedBufferAttribute(this.lineProgress, 2),
     );
   }
 
@@ -507,46 +504,13 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
         toGeometryMaterial<PolylineGeometryMaterial>(style, NON_GEOMETRY_KEYS),
       );
     if (!built) return { empty: true, geometry: this.emptyGeometry };
-    const geometry = new BufferGeometry();
-    geometry.setAttribute("position", new BufferAttribute(built.position, 3));
+    const geometry = createVolumeLineGeometry(built);
+    // The shaders read `attrBatchId` unconditionally.
+    const batchIds = new Float32Array(geometry.instanceCount);
     geometry.setAttribute(
-      "position_3d_high",
-      new BufferAttribute(built.positionHigh, 3),
+      "attrBatchId",
+      new InstancedBufferAttribute(batchIds.fill(this.pickBatchId ?? 0), 1),
     );
-    geometry.setAttribute(
-      "position_3d_low",
-      new BufferAttribute(built.positionLow, 3),
-    );
-    geometry.setAttribute(
-      "start_3d_high",
-      new BufferAttribute(built.startHigh, 3),
-    );
-    geometry.setAttribute(
-      "start_3d_low",
-      new BufferAttribute(built.startLow, 3),
-    );
-    geometry.setAttribute("end_3d_high", new BufferAttribute(built.endHigh, 3));
-    geometry.setAttribute("end_3d_low", new BufferAttribute(built.endLow, 3));
-    geometry.setAttribute(
-      "start_normal_and_length_high",
-      new BufferAttribute(built.startNormalAndLengthHigh, 4),
-    );
-    geometry.setAttribute(
-      "end_normal_and_segment_length",
-      new BufferAttribute(built.endNormalAndSegmentLength, 4),
-    );
-    geometry.setAttribute(
-      "right_normal_and_line_length",
-      new BufferAttribute(built.rightNormalAndLineLength, 4),
-    );
-    geometry.setIndex(new BufferAttribute(built.indices, 1));
-    setBatchIdAttribute(
-      geometry,
-      built.position.length / 3,
-      this.pickBatchId ?? 0,
-    );
-    // `position` holds world-space coordinates, used for depth sorting.
-    geometry.computeBoundingSphere();
     return {
       empty: false,
       geometry,

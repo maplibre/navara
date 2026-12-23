@@ -13,7 +13,6 @@ pub fn construct_polyline_feature(
     material: &PolylineMaterial,
     coords: Vec<f64>,
     crs: &CRS,
-    use_rte: bool,
     ring: bool,
     progress: LineProgress,
 ) -> Option<(Extent<f64, Radians>, navara_geometry::PolylineGeometry)> {
@@ -31,7 +30,6 @@ pub fn construct_polyline_feature(
         PolylineGeometryOptions {
             positions,
             clamp_to_ground: material.clamp_to_ground,
-            use_rte,
             ring,
             progress,
             ..Default::default()
@@ -79,7 +77,6 @@ mod tests {
             &PolylineMaterial::default(),
             coords,
             &CRS::Geographic,
-            true,
             false,
             LineProgress::None,
         )

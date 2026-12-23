@@ -89,11 +89,6 @@ in vec3 vNormal;
     flat in float nvr_vLineDashSegment;
     flat in vec2 nvr_vLineDashLift;
     uniform sampler2D tLineDashSegments;
-    // Volume polylines are always built for RTE, which the segment table
-    // relies on.
-    #ifndef USE_RTE
-        #error "A dashed volume polyline needs USE_RTE"
-    #endif
     uniform mat4 modelViewMatrixRTE;
     uniform vec3 u_cameraPositionHigh;
     uniform vec3 u_cameraPositionLow;

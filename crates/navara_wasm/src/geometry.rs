@@ -73,17 +73,9 @@ pub struct TransferablePolylineGeometry {
     #[wasm_bindgen(getter_with_clone)]
     pub position: TransferableFloatAttribute,
     #[wasm_bindgen(getter_with_clone)]
-    pub position_high: Option<TransferableFloatAttribute>,
-    #[wasm_bindgen(getter_with_clone)]
-    pub position_low: Option<TransferableFloatAttribute>,
-    #[wasm_bindgen(getter_with_clone)]
-    pub start: Option<TransferableFloatAttribute>,
-    #[wasm_bindgen(getter_with_clone)]
     pub start_high: Option<TransferableFloatAttribute>,
     #[wasm_bindgen(getter_with_clone)]
     pub start_low: Option<TransferableFloatAttribute>,
-    #[wasm_bindgen(getter_with_clone)]
-    pub forward_offset: Option<TransferableFloatAttribute>,
     #[wasm_bindgen(getter_with_clone)]
     pub end_high: Option<TransferableFloatAttribute>,
     #[wasm_bindgen(getter_with_clone)]
@@ -117,12 +109,8 @@ impl TransferablePolylineGeometry {
     #[wasm_bindgen(constructor)]
     pub fn new(
         position: TransferableFloatAttribute,
-        position_high: Option<TransferableFloatAttribute>,
-        position_low: Option<TransferableFloatAttribute>,
-        start: Option<TransferableFloatAttribute>,
         start_high: Option<TransferableFloatAttribute>,
         start_low: Option<TransferableFloatAttribute>,
-        forward_offset: Option<TransferableFloatAttribute>,
         end_high: Option<TransferableFloatAttribute>,
         end_low: Option<TransferableFloatAttribute>,
         start_normal_and_length_high: Option<TransferableFloatAttribute>,
@@ -138,12 +126,8 @@ impl TransferablePolylineGeometry {
     ) -> Self {
         Self {
             position,
-            position_high,
-            position_low,
-            start,
             start_high,
             start_low,
-            forward_offset,
             end_high,
             end_low,
             start_normal_and_length_high,
@@ -166,12 +150,8 @@ impl From<TransferablePolylineGeometry>
     fn from(val: TransferablePolylineGeometry) -> Self {
         navara_feature_component::render::TransferablePolylineGeometry {
             position: val.position.into(),
-            position_high: val.position_high.map(|p| p.into()),
-            position_low: val.position_low.map(|p| p.into()),
-            start: val.start.map(|p| p.into()),
             start_high: val.start_high.map(|p| p.into()),
             start_low: val.start_low.map(|p| p.into()),
-            forward_offset: val.forward_offset.map(|p| p.into()),
             end_high: val.end_high.map(|p| p.into()),
             end_low: val.end_low.map(|p| p.into()),
             start_normal_and_length_high: val.start_normal_and_length_high.map(|p| p.into()),
@@ -197,12 +177,8 @@ impl<'a> From<&'a navara_feature_component::render::TransferablePolylineGeometry
     ) -> TransferablePolylineGeometry {
         TransferablePolylineGeometry {
             position: (&val.position).into(),
-            position_high: val.position_high.as_ref().map(|p| p.into()),
-            position_low: val.position_low.as_ref().map(|p| p.into()),
-            start: val.start.as_ref().map(|p| p.into()),
             start_high: val.start_high.as_ref().map(|p| p.into()),
             start_low: val.start_low.as_ref().map(|p| p.into()),
-            forward_offset: val.forward_offset.as_ref().map(|p| p.into()),
             end_high: val.end_high.as_ref().map(|p| p.into()),
             end_low: val.end_low.as_ref().map(|p| p.into()),
             start_normal_and_length_high: val

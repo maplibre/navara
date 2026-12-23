@@ -1,9 +1,6 @@
 import type { Material } from "three";
 
-import type {
-  BatchedAttributeName,
-  BatchTextureSupport,
-} from "../../../batchTexture";
+import type { BatchTextureSupport } from "../../../batchTexture";
 import type { MaterialEnhancer, ShaderName } from "../MaterialEnhancer";
 import type { ShaderMarkers } from "../ShaderReplacer";
 
@@ -36,8 +33,6 @@ export type ShaderCases<E extends AnyShaderEnhancer = AnyShaderEnhancer> = {
   propsTests: {
     name: string;
     props: InferProps<E>;
-    /** Attributes its mesh never styles per feature with these props. */
-    batchOmits?: BatchedAttributeName[];
   }[];
   /** Markers every transformed shader keeps. */
   markers: ShaderMarkers;

@@ -121,7 +121,10 @@ export type PolylineBaseProps = {
   /** A feature has its own blur in the batch texture; turns blending on. */
   batchBlurEnabled?: boolean;
 
-  // RTE (Relative To Eye) support
+  /**
+   * Draws relative to the eye. A volume line (`isTexturized: false`) needs it:
+   * its shader does not compile without.
+   */
   useRTE?: boolean;
 };
 

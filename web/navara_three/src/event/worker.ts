@@ -807,15 +807,6 @@ async function processConstructPolylineBatchedFeature(
       const position = registered.register(
         bufHandler.adoptF32(result.position),
       );
-      const positionHigh = result.position_high
-        ? registered.register(bufHandler.adoptF32(result.position_high))
-        : undefined;
-      const positionLow = result.position_low
-        ? registered.register(bufHandler.adoptF32(result.position_low))
-        : undefined;
-      const start = result.start
-        ? registered.register(bufHandler.adoptF32(result.start))
-        : undefined;
       const startHigh = result.start_high
         ? registered.register(bufHandler.adoptF32(result.start_high))
         : undefined;
@@ -826,9 +817,6 @@ async function processConstructPolylineBatchedFeature(
         ? registered.register(
             bufHandler.adoptF32(result.start_normal_and_length_high),
           )
-        : undefined;
-      const forwardOffset = result.forward_offset
-        ? registered.register(bufHandler.adoptF32(result.forward_offset))
         : undefined;
       const endHigh = result.end_high
         ? registered.register(bufHandler.adoptF32(result.end_high))
@@ -883,21 +871,6 @@ async function processConstructPolylineBatchedFeature(
         position,
         result.position_size,
       );
-      const transferablePositionHigh = positionHigh
-        ? new TransferableFloatAttribute(
-            positionHigh,
-            result.position_high_size ?? 0,
-          )
-        : undefined;
-      const transferablePositionLow = positionLow
-        ? new TransferableFloatAttribute(
-            positionLow,
-            result.position_low_size ?? 0,
-          )
-        : undefined;
-      const transferableStart = start
-        ? new TransferableFloatAttribute(start, result.start_size ?? 0)
-        : undefined;
       const transferableStartHigh = startHigh
         ? new TransferableFloatAttribute(startHigh, result.start_high_size ?? 0)
         : undefined;
@@ -916,12 +889,6 @@ async function processConstructPolylineBatchedFeature(
             result.start_normal_and_length_high_size ?? 0,
           )
         : undefined;
-      const transferableForwardOffset = forwardOffset
-        ? new TransferableFloatAttribute(
-            forwardOffset,
-            result.forward_offset_size ?? 0,
-          )
-        : undefined;
       const transferableEndNormalAndSegmentLength = endNormalAndSegmentLength
         ? new TransferableFloatAttribute(
             endNormalAndSegmentLength,
@@ -936,12 +903,8 @@ async function processConstructPolylineBatchedFeature(
 
       const geometry = new TransferablePolylineGeometry(
         transferablePosition,
-        transferablePositionHigh,
-        transferablePositionLow,
-        transferableStart,
         transferableStartHigh,
         transferableStartLow,
-        transferableForwardOffset,
         transferableEndHigh,
         transferableEndLow,
         transferableStartNormals,

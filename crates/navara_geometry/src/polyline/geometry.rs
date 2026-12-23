@@ -51,7 +51,6 @@ pub struct PolylineGeometryOptions {
     pub granularity: f64,
     pub crs: CRS,
     pub clamp_to_ground: bool,
-    pub use_rte: bool,
     /// Whether these positions are a polygon ring. A ring that repeats its
     /// first vertex is joined at that seam instead of capped twice; an open
     /// polyline keeps its end caps even when its endpoints happen to coincide,
@@ -70,7 +69,6 @@ impl Default for PolylineGeometryOptions {
             crs: Default::default(),
             granularity: DEFAULT_POLYLINE_GRANULARITY_METERS,
             clamp_to_ground: false,
-            use_rte: false,
             ring: false,
             progress: LineProgress::None,
         }
@@ -343,12 +341,10 @@ pub fn create_polyline_geometry(
         &cartographics_array,
     );
     let (attributes, indices, line_length) = generate_geometry_attributes(
-        bottom_positions_array,
-        top_positions_array,
-        normals_array,
-        cartographics_array,
+        &bottom_positions_array,
+        &top_positions_array,
+        &normals_array,
         options.clamp_to_ground,
-        options.use_rte,
         closed_ring,
         wall_progress,
     );
@@ -904,12 +900,8 @@ pub fn create_flat_polyline_geometry(
     Some(PolylineGeometry {
         attributes: PolylineGeometryAttributes {
             position: crate::FloatAttribute::new(flat_positions, 3),
-            position_high: None,
-            position_low: None,
-            start: None,
             start_high: None,
             start_low: None,
-            forward_offset: None,
             end_high: None,
             end_low: None,
             start_normal_and_length_high: None,
@@ -928,13 +920,22 @@ pub fn create_flat_polyline_geometry(
 
 #[cfg(test)]
 mod test {
-    use navara_core::{EncodedVec3, LLE, WGS84_64};
+    use navara_core::{LLE, WGS84_64};
     use radians::Degrees;
 
     use super::{
         FlatPolylineGeometryOptions, LineProgress, PolylineGeometryOptions,
         create_flat_polyline_geometry, create_polyline_geometry, perp, web_mercator,
     };
+
+    // test-floor: a volume line's corners are placed by the shader, so the case on
+    // its encoded vertex positions went; `the_box_placed_on_a_segment_is_the_segments_volume`
+    // in attributes.rs checks the corners on generated lines.
+
+    /// The number of segments of a volume line.
+    fn segment_count(geometry: &super::PolylineGeometry) -> usize {
+        geometry.attributes.right_normal_and_line_length.data.len() / 4
+    }
 
     #[test]
     fn it_computes_positions_and_attributes_for_polylines() {
@@ -951,17 +952,10 @@ mod test {
         )
         .unwrap();
 
+        // One box, whatever the number of segments.
         assert_eq!(geometry.indices.len(), 36);
         assert_eq!(geometry.attributes.position.data.len(), 24);
-
-        // let values = geometry
-        //     .attributes
-        //     .end_normal_and_segment_length
-        //     .data;
-        // for i in 0..4 {
-        //     let index = i * 4 + 3;
-        //     assert_eq!(values[index].sin(), 1.0);
-        // }
+        assert_eq!(segment_count(&geometry), 1);
 
         let geometry = create_polyline_geometry(
             WGS84_64,
@@ -976,8 +970,9 @@ mod test {
         )
         .unwrap();
 
-        assert_eq!(geometry.indices.len(), 72);
-        assert_eq!(geometry.attributes.position.data.len(), 48);
+        assert_eq!(geometry.indices.len(), 36);
+        assert_eq!(geometry.attributes.position.data.len(), 24);
+        assert_eq!(segment_count(&geometry), 2);
 
         let geometry = create_polyline_geometry(
             WGS84_64,
@@ -993,8 +988,9 @@ mod test {
         )
         .unwrap();
 
-        assert_eq!(geometry.indices.len(), 36 * 3);
-        assert_eq!(geometry.attributes.position.data.len(), 24 * 3);
+        assert_eq!(geometry.indices.len(), 36);
+        assert_eq!(geometry.attributes.position.data.len(), 24);
+        assert_eq!(segment_count(&geometry), 3);
     }
 
     #[test]
@@ -1023,7 +1019,7 @@ mod test {
         let closed = square(true);
         // A closed ring renders one more segment than the open path.
         assert!(
-            closed.attributes.position.data.len() > open.attributes.position.data.len(),
+            segment_count(&closed) > segment_count(&open),
             "closing segment was dropped"
         );
     }
@@ -1040,7 +1036,6 @@ mod test {
                     LLE::<f64, Degrees>::from_float(0.02, 0.02, 10.).rad(),
                 ],
                 granularity: 0.0,
-                use_rte: true,
                 ..Default::default()
             },
         )
@@ -1051,7 +1046,7 @@ mod test {
         assert!(
             geometry
                 .attributes
-                .position
+                .right_normal_and_line_length
                 .data
                 .iter()
                 .all(|v| v.is_finite())
@@ -1060,7 +1055,7 @@ mod test {
 
     #[test]
     fn one_point_named_twice_makes_no_zero_length_segment() {
-        let segment_count = |positions: [(f64, f64); 3]| {
+        let count = |positions: [(f64, f64); 3]| {
             let geometry = create_polyline_geometry(
                 WGS84_64,
                 PolylineGeometryOptions {
@@ -1069,7 +1064,6 @@ mod test {
                         .map(|&(lng, lat)| LLE::<f64, Degrees>::from_float(lng, lat, 0.).rad())
                         .collect(),
                     granularity: 0.0,
-                    use_rte: true,
                     ..Default::default()
                 },
             )
@@ -1077,8 +1071,8 @@ mod test {
             let table = geometry.attributes.line_segments.unwrap().data;
             table.len() / (crate::polyline::LINE_SEGMENT_TEXELS * 4)
         };
-        assert_eq!(segment_count([(179.9, 0.), (180., 0.), (-180., 0.)]), 1);
-        assert_eq!(segment_count([(0., 89.9), (0., 90.), (90., 90.)]), 1);
+        assert_eq!(count([(179.9, 0.), (180., 0.), (-180., 0.)]), 1);
+        assert_eq!(count([(0., 89.9), (0., 90.), (90., 90.)]), 1);
     }
 
     #[test]
@@ -1107,7 +1101,6 @@ mod test {
                 "{name} contains non-finite values"
             );
         };
-        assert_finite(&geometry.attributes.position.data, "position");
         assert_finite(
             &geometry.attributes.right_normal_and_line_length.data,
             "right_normal_and_line_length",
@@ -1127,7 +1120,6 @@ mod test {
             PolylineGeometryOptions {
                 positions,
                 granularity: 0.0,
-                use_rte: true,
                 ..Default::default()
             },
         )
@@ -1308,7 +1300,7 @@ mod test {
                 .as_ref()
                 .unwrap()
                 .data;
-            let last = geometry.attributes.position.data.len() / 3 - 1;
+            let last = segment_count(geometry) - 1;
             let s = [starts[0], starts[1], starts[2]];
             let e = [ends[last * 4], ends[last * 4 + 1], ends[last * 4 + 2]];
             [
@@ -1535,24 +1527,8 @@ mod test {
 
         let progress = geometry.attributes.line_progress.unwrap();
         assert_eq!(progress.size, 2);
-        assert_eq!(progress.data.len(), 2 * 8 * 2);
-        let segments: Vec<[f32; 2]> = progress
-            .data
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .map(|segment| {
-                // Every vertex of the segment carries the same pair.
-                assert!(
-                    segment
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .all(|v| v[..] == segment[..2])
-                );
-                [segment[0], segment[1]]
-            })
-            .collect();
+        let segments = progress.data.as_chunks::<2>().0;
+        assert_eq!(segments.len(), 2);
         assert_eq!(segments[0][0], 0.0);
         assert!((segments[0][1] - 0.5).abs() < 1e-6);
         assert_eq!(segments[0][1], segments[1][0]);
@@ -1597,8 +1573,8 @@ mod test {
             "{} != {corner}",
             progress[1]
         );
-        assert_eq!(progress[16], progress[1]);
-        assert_eq!(progress[17], 1.0);
+        assert_eq!(progress[2], progress[1]);
+        assert_eq!(progress[3], 1.0);
         // By meters (60° of a meridian, then a degree of a parallel at 60°)
         // the corner would lie elsewhere.
         let meters_corner = 0.5 + 0.5 * 60. / (60. + 60f64.to_radians().cos());
@@ -1631,99 +1607,6 @@ mod test {
 
         // 2 segment quads (12) + 1 bevel triangle (3)
         assert_eq!(geometry.indices.len(), 15);
-    }
-
-    #[test]
-    fn rte_position_high_low_matches_adjusted_positions_when_not_clamped() {
-        // When use_rte=true and clamp_to_ground=false, position_high/low must encode
-        // the same adjusted (collapsed) positions as the f32 position attribute.
-        // This guards against a regression where unadjusted coordinates were used instead.
-        let geometry = create_polyline_geometry(
-            WGS84_64,
-            PolylineGeometryOptions {
-                positions: vec![
-                    LLE::<f64, Degrees>::from_float(0.01, 0., 0.).rad(),
-                    LLE::<f64, Degrees>::from_float(0.02, 0., 0.).rad(),
-                ],
-                granularity: 0.0,
-                clamp_to_ground: false,
-                use_rte: true,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-
-        let position_high = geometry
-            .attributes
-            .position_high
-            .as_ref()
-            .expect("position_high should be present when use_rte=true");
-        let position_low = geometry
-            .attributes
-            .position_low
-            .as_ref()
-            .expect("position_low should be present when use_rte=true");
-
-        // Reconstruct the expected high/low from the f32 position attribute.
-        // The f32 positions are stored from adjusted (collapsed) coordinates cast to f32.
-        // The f64 positions (used for RTE) should also come from adjusted coordinates,
-        // so high + low should reconstruct closely to the f32 position values.
-        let positions = &geometry.attributes.position.data;
-        let vertex_count = positions.len() / 3;
-
-        assert_eq!(position_high.data.len(), positions.len());
-        assert_eq!(position_low.data.len(), positions.len());
-
-        for v in 0..vertex_count {
-            let i = v * 3;
-            let high_x = position_high.data[i];
-            let high_y = position_high.data[i + 1];
-            let high_z = position_high.data[i + 2];
-            let low_x = position_low.data[i];
-            let low_y = position_low.data[i + 1];
-            let low_z = position_low.data[i + 2];
-
-            // high + low should reconstruct to approximately the same value as positions
-            let reconstructed_x = high_x + low_x;
-            let reconstructed_y = high_y + low_y;
-            let reconstructed_z = high_z + low_z;
-
-            let pos_x = positions[i];
-            let pos_y = positions[i + 1];
-            let pos_z = positions[i + 2];
-
-            // Use relative tolerance since ECEF coords are large (~6.3M meters)
-            let tol = 1.0; // 1 meter tolerance for f32 rounding
-            assert!(
-                (reconstructed_x - pos_x).abs() < tol,
-                "vertex {v} x mismatch: reconstructed={reconstructed_x}, position={pos_x}"
-            );
-            assert!(
-                (reconstructed_y - pos_y).abs() < tol,
-                "vertex {v} y mismatch: reconstructed={reconstructed_y}, position={pos_y}"
-            );
-            assert!(
-                (reconstructed_z - pos_z).abs() < tol,
-                "vertex {v} z mismatch: reconstructed={reconstructed_z}, position={pos_z}"
-            );
-        }
-
-        // Additionally verify that position_high/low values match EncodedVec3 encoding
-        // of the adjusted positions (not the raw top/bottom positions).
-        // When clamp_to_ground=false, max_height=0 so top collapses toward bottom.
-        // All 8 vertices per segment should have collapsed positions.
-        // Verify the first vertex by checking encoding directly.
-        let pos_f64_x = positions[0] as f64;
-        let pos_f64_y = positions[1] as f64;
-        let pos_f64_z = positions[2] as f64;
-        let encoded = EncodedVec3::encode_xyz(pos_f64_x, pos_f64_y, pos_f64_z);
-
-        // The actual RTE encoding uses the f64 adjusted position (more precise than
-        // round-tripping through f32), so we just verify high is in the right ballpark.
-        assert!(
-            (position_high.data[0] - encoded.high.x as f32).abs() < 1.0,
-            "first vertex high.x doesn't match expected encoding"
-        );
     }
 
     /// Distance along the line carried by each vertex of a flat polyline.
@@ -1873,46 +1756,36 @@ mod test {
             .data;
         let right_normals = &attributes.right_normal_and_line_length.data;
 
-        let segment_count = end_normals.len() / 4 / 8;
-        assert_eq!(segment_count, 3);
+        assert_eq!(segment_count(&geometry), 3);
 
         let mut length_so_far = 0.0f64;
-        for segment in 0..segment_count {
-            let first = segment * 8;
-            let segment_length = end_normals[first * 4 + 3] as f64;
+        for segment in 0..3 {
+            let w = segment * 4 + 3;
+            let segment_length = end_normals[w] as f64;
             assert!(
                 (segment_length - 11_132.0).abs() < 1.0,
                 "segment length {segment_length} is not ~11.1 km"
             );
 
-            for vertex in first..first + 8 {
-                let w = vertex * 4 + 3;
-                // Right side positive, left side negative.
-                let side = if vertex - first < 4 { 1.0 } else { -1.0 };
-                assert_eq!(end_normals[w] as f64, side * segment_length);
-
-                let high = start_normal_and_length_high.data[w] as f64;
-                let low = right_normals[w] as f64;
-                assert_eq!(high % LINE_LENGTH_HIGH_STEP, 0.0);
-                assert!((0.0..LINE_LENGTH_HIGH_STEP).contains(&low));
-                assert!(
-                    (high + low - length_so_far).abs() < 1e-2,
-                    "segment {segment} starts at {} instead of {length_so_far}",
-                    high + low
-                );
-            }
+            let high = start_normal_and_length_high.data[w] as f64;
+            let low = right_normals[w] as f64;
+            assert_eq!(high % LINE_LENGTH_HIGH_STEP, 0.0);
+            assert!((0.0..LINE_LENGTH_HIGH_STEP).contains(&low));
+            assert!(
+                (high + low - length_so_far).abs() < 1e-2,
+                "segment {segment} starts at {} instead of {length_so_far}",
+                high + low
+            );
             length_so_far += segment_length;
         }
         assert_eq!(
-            start_normal_and_length_high.data[2 * 8 * 4 + 3] as f64,
+            start_normal_and_length_high.data[2 * 4 + 3] as f64,
             LINE_LENGTH_HIGH_STEP
         );
-        // Only an RTE volume carries a segment table.
-        assert!(attributes.line_segments.is_none());
     }
 
     #[test]
-    fn rte_polyline_tables_its_segments() {
+    fn volume_polyline_tables_its_segments() {
         use crate::polyline::LINE_SEGMENT_TEXELS;
 
         let geometry = create_polyline_geometry(
@@ -1924,7 +1797,6 @@ mod test {
                     LLE::<f64, Degrees>::from_float(0.2, 0.1, 0.).rad(),
                 ],
                 granularity: 0.0,
-                use_rte: true,
                 ..Default::default()
             },
         )
@@ -1948,13 +1820,13 @@ mod test {
             .unwrap()
             .data;
 
-        let segment_count = end_normals.len() / 4 / 8;
+        let segment_count = segment_count(&geometry);
         assert_eq!(segment_count, 2);
         assert_eq!(table.len(), segment_count * LINE_SEGMENT_TEXELS * 4);
         for segment in 0..segment_count {
-            // Every vertex of a segment carries its start, end and lengths.
-            let p = segment * 8 * 3;
-            let n = segment * 8 * 4;
+            // The table repeats the segment's start, end and lengths.
+            let p = segment * 3;
+            let n = segment * 4;
             let entry = &table[segment * LINE_SEGMENT_TEXELS * 4..];
             assert_eq!(entry[0..3], start_high[p..p + 3]);
             assert_eq!(entry[4..7], start_low[p..p + 3]);
@@ -1970,7 +1842,7 @@ mod test {
             let offset_length = (entry[8] as f64)
                 .hypot(entry[9] as f64)
                 .hypot(entry[10] as f64);
-            assert!((offset_length - end_normals[n + 3].abs() as f64).abs() < 1e-3);
+            assert!((offset_length - end_normals[n + 3] as f64).abs() < 1e-3);
         }
     }
 
@@ -1990,7 +1862,6 @@ mod test {
                         .map(|&(lng, lat)| LLE::<f64, Degrees>::from_float(lng, lat, 0.).rad())
                         .collect(),
                     granularity: 0.0,
-                    use_rte: true,
                     ring,
                     ..Default::default()
                 },
@@ -2041,7 +1912,7 @@ mod test {
     }
 
     #[test]
-    fn rte_closed_ring_marks_its_segments() {
+    fn volume_closed_ring_marks_its_segments() {
         use crate::polyline::LINE_SEGMENT_TEXELS;
 
         let corners = [(0.0, 0.0), (0.1, 0.0), (0.1, 0.1), (0.0, 0.1), (0.0, 0.0)];
@@ -2054,7 +1925,6 @@ mod test {
                         .map(|&(lng, lat)| LLE::<f64, Degrees>::from_float(lng, lat, 0.).rad())
                         .collect(),
                     granularity: 0.0,
-                    use_rte: true,
                     ring,
                     ..Default::default()
                 },
@@ -2098,7 +1968,6 @@ mod test {
                     })
                     .collect(),
                 granularity: 0.0,
-                use_rte: true,
                 ring: true,
                 ..Default::default()
             },

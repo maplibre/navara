@@ -294,12 +294,8 @@ fn known_progress_range(progress: &[f32]) -> Option<[f32; 2]> {
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct TransferablePolylineGeometry {
     pub position: TransferableFloatAttribute,
-    pub position_high: Option<TransferableFloatAttribute>,
-    pub position_low: Option<TransferableFloatAttribute>,
-    pub start: Option<TransferableFloatAttribute>,
     pub start_high: Option<TransferableFloatAttribute>,
     pub start_low: Option<TransferableFloatAttribute>,
-    pub forward_offset: Option<TransferableFloatAttribute>,
     pub end_high: Option<TransferableFloatAttribute>,
     pub end_low: Option<TransferableFloatAttribute>,
     pub start_normal_and_length_high: Option<TransferableFloatAttribute>,
@@ -331,24 +327,6 @@ impl TransferablePolylineGeometry {
                 data: position,
                 size: geo.attributes.position.size,
             },
-            position_high: geo
-                .attributes
-                .position_high
-                .map(|attr| TransferableFloatAttribute {
-                    data: buf.new_f32(attr.data),
-                    size: attr.size,
-                }),
-            position_low: geo
-                .attributes
-                .position_low
-                .map(|attr| TransferableFloatAttribute {
-                    data: buf.new_f32(attr.data),
-                    size: attr.size,
-                }),
-            start: geo.attributes.start.map(|attr| TransferableFloatAttribute {
-                data: buf.new_f32(attr.data),
-                size: attr.size,
-            }),
             start_high: geo
                 .attributes
                 .start_high
@@ -359,13 +337,6 @@ impl TransferablePolylineGeometry {
             start_low: geo
                 .attributes
                 .start_low
-                .map(|attr| TransferableFloatAttribute {
-                    data: buf.new_f32(attr.data),
-                    size: attr.size,
-                }),
-            forward_offset: geo
-                .attributes
-                .forward_offset
                 .map(|attr| TransferableFloatAttribute {
                     data: buf.new_f32(attr.data),
                     size: attr.size,
@@ -456,15 +427,6 @@ impl TransferablePolylineGeometry {
     /// same time.
     pub fn remove_buffers(&mut self, buf: &mut BufferStore) -> Vec<u32> {
         buf.remove(&self.position.data);
-        if let Some(position_high) = &self.position_high {
-            buf.remove(&position_high.data);
-        }
-        if let Some(position_low) = &self.position_low {
-            buf.remove(&position_low.data);
-        }
-        if let Some(start) = &self.start {
-            buf.remove(&start.data);
-        }
         if let Some(start_high) = &self.start_high {
             buf.remove(&start_high.data);
         }
@@ -476,9 +438,6 @@ impl TransferablePolylineGeometry {
         }
         if let Some(end_low) = &self.end_low {
             buf.remove(&end_low.data);
-        }
-        if let Some(forward_offset) = &self.forward_offset {
-            buf.remove(&forward_offset.data);
         }
         if let Some(start_normal_and_length_high) = &self.start_normal_and_length_high {
             buf.remove(&start_normal_and_length_high.data);
