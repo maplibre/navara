@@ -50,7 +50,7 @@
  *
  * Run deeper with `FC_NUM_RUNS=2000 FC_SEED=<n>`.
  */
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   DataTexture,
   Mesh,
@@ -992,11 +992,11 @@ const runs = Number(process.env.FC_NUM_RUNS ?? 128);
 const seed = Number(process.env.FC_SEED ?? PR_SEED);
 
 describe("Shared drape bake targets under random sequences", () => {
-  it("composites only what the tile baked in the same call, as main's per-tile targets would hold it", () => {
+  it("composites only what the tile baked in the same call, as main's per-tile targets would hold it", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const counts = new Map<Reached, number>();
     try {
-      fc.assert(
+      await fc.assert(
         fc.property(
           fc.array(action, { minLength: 8, maxLength: 40, size: "max" }),
           (actions) => {

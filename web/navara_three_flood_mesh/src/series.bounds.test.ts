@@ -15,7 +15,7 @@
  */
 import { gzipSync } from "node:zlib";
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { loadTimeSeriesFloodWithin, type LoadBounds } from "./series";
@@ -334,7 +334,7 @@ describe("loadTimeSeriesFlood given any declared sizes", () => {
         // Reachability: some loads go through, some are refused.
         const outcomes = { loaded: 0, refused: 0 };
         await fc.assert(
-          fc.asyncProperty(store(b), async (spec) => {
+          fc.property(store(b), async (spec) => {
             const { store: zarrStore, counts, arrays } = buildStore(spec);
             const total = allocationsWithin(b, arrays);
             const { largest, allocated, error } = await withAllocationLimit(

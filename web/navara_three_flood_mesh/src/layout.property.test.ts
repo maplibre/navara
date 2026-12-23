@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { DataUtils } from "three";
 import { describe, expect, it } from "vitest";
 
@@ -6,8 +6,8 @@ import { HALF_FLOAT_MAX, halfFloatScale } from "./layout";
 
 describe("a property's values stored as half floats with its scale", () => {
   /** A value stored above its minimum, divided by the scale, reads back within a half-float step. */
-  it("read back within half-float precision over ranges far wider than half floats hold", () => {
-    fc.assert(
+  it("read back within half-float precision over ranges far wider than half floats hold", async () => {
+    await fc.assert(
       fc.property(
         fc.double({ min: 0, max: 1e12, noNaN: true }),
         fc.array(fc.double({ min: 0, max: 1, noNaN: true }), {

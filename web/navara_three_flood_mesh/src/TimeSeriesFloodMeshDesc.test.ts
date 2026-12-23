@@ -1,5 +1,5 @@
 import { Color } from "@navaramap/three";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   Color as ThreeColor,
   DataUtils,
@@ -174,7 +174,7 @@ describe("TimeSeriesFloodMeshDesc loading a url", () => {
   it("never decreases, and reaches 1 only with the surface, right before load", async () => {
     let tooLarge: TimeSeriesFloodSeries | undefined;
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.uniqueArray(fc.double({ min: 0, max: 1, noNaN: true }), {
           maxLength: 6,
         }),

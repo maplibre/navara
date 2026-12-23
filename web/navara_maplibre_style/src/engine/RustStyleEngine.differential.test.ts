@@ -14,7 +14,7 @@ import {
   type StylePropertySpecification,
 } from "@maplibre/maplibre-gl-style-spec";
 import { CompiledExpression, initSync } from "@navaramap/engine";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { RustStyleEngine } from "./RustStyleEngine";
@@ -220,8 +220,8 @@ describe("RustStyleEngine matches maplibre-gl-style-spec on generated expression
     ["number", NUMBER_SPEC, propertyExpressionArb(arbs.num, true)],
     ["number step", NUMBER_SPEC, propertyExpressionArb(arbs.num, false)],
     ["color", COLOR_SPEC, propertyExpressionArb(arbs.color, true)],
-  ] as const)("%s properties", (_name, spec, exprArb) => {
-    fc.assert(
+  ] as const)("%s properties", async (_name, spec, exprArb) => {
+    await fc.assert(
       fc.property(exprArb, propertiesArb, zoomArb, (expr, properties, zoom) => {
         expectSame(
           underTest(expr, spec, properties, zoom),
@@ -232,8 +232,8 @@ describe("RustStyleEngine matches maplibre-gl-style-spec on generated expression
     );
   });
 
-  it("filters", () => {
-    fc.assert(
+  it("filters", async () => {
+    await fc.assert(
       // `case` keeps a literal comparison from reading as a legacy filter.
       fc.property(
         arbs.bool.map((b) => ["case", b, true, false]),
@@ -291,8 +291,8 @@ describe("RustStyleEngine matches maplibre-gl-style-spec on global state", () =>
     ["number", NUMBER_SPEC, propertyExpressionArb(arbs.num, true)],
     ["number step", NUMBER_SPEC, propertyExpressionArb(arbs.num, false)],
     ["color", COLOR_SPEC, propertyExpressionArb(arbs.color, true)],
-  ] as const)("%s properties", (_name, spec, exprArb) => {
-    fc.assert(
+  ] as const)("%s properties", async (_name, spec, exprArb) => {
+    await fc.assert(
       fc.property(
         exprArb,
         propertiesArb,
@@ -309,8 +309,8 @@ describe("RustStyleEngine matches maplibre-gl-style-spec on global state", () =>
     );
   });
 
-  it("filters", () => {
-    fc.assert(
+  it("filters", async () => {
+    await fc.assert(
       fc.property(
         arbs.bool.map((b) => ["case", b, true, false]),
         propertiesArb,
@@ -392,9 +392,9 @@ describe("RustStyleEngine matches maplibre-gl-style-spec on global state", () =>
 // standard: MapLibre Style Spec, expressions (get, has, properties)
 // ref: https://maplibre.org/maplibre-style-spec/expressions/
 describe("property access by a computed name", () => {
-  it("computed property names see every property", () => {
+  it("computed property names see every property", async () => {
     const arbs = expressionArbs({ dynamicGet: true });
-    fc.assert(
+    await fc.assert(
       fc.property(
         arbs.num,
         propertiesArb,
@@ -457,8 +457,8 @@ describe("property access by a computed name", () => {
     ["color", COLOR_SPEC, expressionArbs({ dynamicGet: true }).color],
   ] as const)(
     "passing only the required properties keeps the %s result",
-    (_name, spec, inner) => {
-      fc.assert(
+    async (_name, spec, inner) => {
+      await fc.assert(
         fc.property(
           propertyExpressionArb(inner, true),
           propertiesArb,
@@ -718,9 +718,9 @@ describe("curated spec edge cases", () => {
 });
 
 describe("robustness", () => {
-  it("evaluation never throws on arbitrary feature properties", () => {
+  it("evaluation never throws on arbitrary feature properties", async () => {
     const arbs = expressionArbs();
-    fc.assert(
+    await fc.assert(
       fc.property(
         propertyExpressionArb(arbs.num, true),
         fc.dictionary(
@@ -745,14 +745,14 @@ describe("robustness", () => {
     );
   });
 
-  it("createFilter rejects what the spec rejects, at creation", () => {
+  it("createFilter rejects what the spec rejects, at creation", async () => {
     const invalid = fc.constantFrom<unknown[]>(
       ["==", ["get", "a"]],
       ["not-an-op", 1],
       ["<", ["literal", [1]], 2],
       ["get"],
     );
-    fc.assert(
+    await fc.assert(
       fc.property(invalid, (expr) => {
         expect(() =>
           featureFilter(expr as FilterSpecification, "filter"),

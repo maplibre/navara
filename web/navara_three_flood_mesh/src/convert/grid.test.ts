@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { checkGridSize } from "./grid";
@@ -15,7 +15,7 @@ const DIVISIONS = [1, 2, 4, 5, 8, 10, 16, 20, 25, 40, 50, 80, 100, 200, 400];
  * division without being one.
  */
 describe("sourceCells", () => {
-  it("maps the source cells one to one onto contiguous cells", () => {
+  it("maps the source cells one to one onto contiguous cells", async () => {
     const series = fc
       .record({
         division: fc.constantFrom(...DIVISIONS),
@@ -35,7 +35,7 @@ describe("sourceCells", () => {
         dx: (MESH_LNG / s.division) * (1 + s.lngError),
         dy: (MESH_LAT / s.division) * (1 + s.latError),
       }));
-    fc.assert(
+    await fc.assert(
       fc.property(series, (raster) => {
         const { x, y } = sourceCells({
           ...raster,

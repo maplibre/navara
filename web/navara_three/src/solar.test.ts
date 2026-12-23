@@ -1,5 +1,5 @@
 import { AstroTime, Body, HourAngle, Observer } from "astronomy-engine";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -96,8 +96,8 @@ describe("getSolarTime / dateForSolarTime", () => {
    * The solar time is looked for from the start of the UTC day the date falls
    * on, so the date returned is at most one solar day after it.
    */
-  it("stays within a solar day of the start of the UTC day of the date", () => {
-    fc.assert(
+  it("stays within a solar day of the start of the UTC day of the date", async () => {
+    await fc.assert(
       fc.property(
         fc.date({
           min: new Date("1900-01-01T00:00:00Z"),
