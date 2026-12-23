@@ -963,7 +963,7 @@ test("spec-header reads the doc comment nearest each test, and its first sentenc
     ].join("\n"),
     "header.test.ts": [
       "// Every tile decodes to what was encoded.",
-      'import fc from "fast-check";',
+      'import * as fc from "fast-check";',
       'it("round-trips", () => fc.assert(fc.property(a, f)));',
     ].join("\n"),
     "std.test.ts": "// standard: S §1\n// ref: https://x\nit('a', () => fc.assert(fc.property(a, f)));\n",
