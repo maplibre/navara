@@ -99,7 +99,19 @@ impl Martini {
     where
         F: Fn(usize, usize) -> FloatType,
     {
-        Tile::new(self, get_height)
+        self.create_curved_terrain(get_height, &|_, _| 0.)
+    }
+
+    /// Like [`Martini::create_terrain`], for a grid laid over a curved
+    /// surface. `edge_sag` returns how far the middle of an edge lies below
+    /// that surface, in the unit of the heights, from the edge's two ends as
+    /// `(x, y)` grid positions. It counts as error on top of the heights'.
+    pub fn create_curved_terrain<F, S>(&self, get_height: &F, edge_sag: &S) -> Tile
+    where
+        F: Fn(usize, usize) -> FloatType,
+        S: Fn((usize, usize), (usize, usize)) -> FloatType,
+    {
+        Tile::new(self, get_height, edge_sag)
     }
 }
 
@@ -108,18 +120,20 @@ pub struct Tile {
 }
 
 impl Tile {
-    fn new<F>(martini: &Martini, get_height: &F) -> Self
+    fn new<F, S>(martini: &Martini, get_height: &F, edge_sag: &S) -> Self
     where
         F: Fn(usize, usize) -> FloatType,
+        S: Fn((usize, usize), (usize, usize)) -> FloatType,
     {
         Self {
-            errors: Self::compute_errors(martini, get_height),
+            errors: Self::compute_errors(martini, get_height, edge_sag),
         }
     }
 
-    fn compute_errors<F>(martini: &Martini, get_height: &F) -> Vec<FloatType>
+    fn compute_errors<F, S>(martini: &Martini, get_height: &F, edge_sag: &S) -> Vec<FloatType>
     where
         F: Fn(usize, usize) -> FloatType,
+        S: Fn((usize, usize), (usize, usize)) -> FloatType,
     {
         let Martini {
             num_triangles,
@@ -148,7 +162,8 @@ impl Tile {
             let interpolated_height =
                 (get_height(ax as usize, ay as usize) + get_height(bx as usize, by as usize)) / 2.;
             let middle_index = (my * size + mx) as usize;
-            let middle_error = (interpolated_height - get_height(mx as usize, my as usize)).abs();
+            let middle_error = (interpolated_height - get_height(mx as usize, my as usize)).abs()
+                + edge_sag((ax as usize, ay as usize), (bx as usize, by as usize));
 
             errors[middle_index] = errors[middle_index].max(middle_error);
 

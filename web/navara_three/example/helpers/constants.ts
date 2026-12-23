@@ -186,6 +186,12 @@ export const TERRAIN_DATASETS = {
       },
     ],
   },
+  // The sea is flat at 0 m, unlike awsTerrarium's.
+  reearthTerrarium: {
+    url: "https://terrain.reearth.land/terrarium/elevation/{z}/{x}/{y}.png",
+    attribution: "© Re:Earth Terrain",
+    attributionUrl: "https://terrain.reearth.land/",
+  },
   reearthQuantizedMesh: {
     url: "https://terrain.reearth.land/cesium-mesh/ellipsoid/{z}/{x}/{y}.terrain",
     attribution: "© Re:Earth Terrain",

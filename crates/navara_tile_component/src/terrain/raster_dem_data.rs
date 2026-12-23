@@ -186,10 +186,7 @@ impl RasterDEMData {
         );
         let tile_center = aabb.center;
 
-        // This is a trial and error value. We can update it if necessary, but...
-        // 1. The raw geometric error is too large, so you need to adjust the value.
-        // 2. If the error is still large when you are close to the tile, upsampling might not work well.
-        let max_error = (ctx.get_level_maximum_geometric_error(&ellipsoid, 65.) / 2.).min(1024.);
+        let max_error = max_mesh_error(ctx, &ellipsoid);
 
         // Raster-dem tiles are WebMercator: the DEM pixel grid — and therefore
         // martini's (u, v) mesh space — is uniform in Mercator northing, not
@@ -199,7 +196,24 @@ impl RasterDEMData {
         let merc_south = mercator_y(extent.south.val());
         let merc_north = mercator_y(extent.north.val());
 
-        let mut martini_tile = martini.create_terrain(&read_height);
+        // An edge is straight, so it runs below the globe's surface. Without
+        // that sag, flat ground keeps two triangles however much of the globe
+        // the tile covers.
+        let cell = (extent.east - extent.west).val() / (martini_size - 1) as FloatType;
+        let sag_per_cell: Vec<FloatType> = (0..martini_size)
+            .map(|y| {
+                let v = 1. - y as FloatType / (martini_size - 1) as FloatType;
+                let lat = mercator_y_to_lat(merc_south + (merc_north - merc_south) * v);
+                chord_sag(ellipsoid.semi_major_axis(), cell * lat.cos())
+            })
+            .collect();
+        // Mercator keeps shapes, so a cell is as tall as it is wide.
+        let edge_sag = |(ax, ay): (usize, usize), (bx, by): (usize, usize)| {
+            let (dx, dy) = (ax.abs_diff(bx), ay.abs_diff(by));
+            sag_per_cell[(ay + by) / 2] * (dx * dx + dy * dy) as FloatType
+        };
+
+        let mut martini_tile = martini.create_curved_terrain(read_height, &edge_sag);
         let (vertices, indices, uvs) =
             martini_tile.construct_mesh(martini, max_error, &mut |(u, v)| {
                 let dlng = (extent.east - extent.west) * u;
@@ -260,14 +274,189 @@ impl RasterDEMData {
     }
 }
 
+/// How far, in meters, the simplified mesh of a tile may be from its DEM.
+///
+/// This is a trial and error value. We can update it if necessary, but...
+/// 1. The raw geometric error is too large, so you need to adjust the value.
+/// 2. If the error is still large when you are close to the tile, upsampling might not work well.
+fn max_mesh_error(ctx: &TerrainConstructContext, ellipsoid: &Ellipsoid<FloatType>) -> FloatType {
+    (ctx.get_level_maximum_geometric_error(ellipsoid, 65.) / 2.).min(1024.)
+}
+
+/// How far, in meters, the middle of a chord lies below a sphere of `radius`,
+/// for the small `angle` in radians that the chord spans. It grows with the
+/// square of the angle.
+fn chord_sag(radius: FloatType, angle: FloatType) -> FloatType {
+    radius * angle * angle / 8.
+}
+
 #[cfg(test)]
 mod test {
     use martini::Martini;
-    use navara_core::{Angle, LngLat, MAPBOX_ELEVATION_DECODER, TileXYZ, WGS84_64};
+    use navara_core::{Angle, LngLat, MAPBOX_ELEVATION_DECODER, Meters, TileXYZ, WGS84_64, XYZ};
+    use navara_geometry::{ReturnedConstructedTerrainMesh, calculate_skirt_height};
+    use proptest::prelude::*;
 
     use crate::{TerrainConstructContext, TerrainTile};
 
-    use super::{RasterDEMData, TerrainData, decode_height_from_dem, sample_dem_grid_height};
+    use super::{
+        RasterDEMData, TerrainData, decode_height_from_dem, max_mesh_error, sample_dem_grid_height,
+    };
+
+    const GRID: usize = 256;
+
+    fn context(coords: TileXYZ) -> TerrainConstructContext {
+        let tile = TerrainTile::new(coords, 0., 0.);
+        TerrainConstructContext {
+            coords: tile.coords,
+            extent: tile.extent,
+            max_height: tile.max_height,
+        }
+    }
+
+    /// The heights of a tile's DEM pixels: islands of `amplitude` meters in a
+    /// flat sea at `base`, `waves` of them around the globe. They are
+    /// functions of the position in the world, so neighbouring tiles meet.
+    fn world_grid(coords: &TileXYZ, base: f64, amplitude: f64, waves: f64) -> Vec<f32> {
+        let turn = std::f64::consts::TAU / (1u64 << coords.z) as f64;
+        (0..GRID * GRID)
+            .map(|i| {
+                let x = (coords.x as f64 + (i % GRID) as f64 / GRID as f64) * turn;
+                let y = (coords.y as f64 + (i / GRID) as f64 / GRID as f64) * turn;
+                let wave = (x * waves).sin() * (y * waves).cos();
+                (base + amplitude * (2. * wave - 1.).max(0.)) as f32
+            })
+            .collect()
+    }
+
+    fn mesh_of(coords: TileXYZ, grid: &[f32]) -> ReturnedConstructedTerrainMesh {
+        RasterDEMData::new(MAPBOX_ELEVATION_DECODER).construct_terrain_mesh_from_grid(
+            WGS84_64,
+            &context(coords),
+            grid,
+            &mut Martini::new(GRID as u32 + 1),
+        )
+    }
+
+    /// Vertex positions relative to the center of the globe.
+    fn positions(mesh: &ReturnedConstructedTerrainMesh) -> Vec<[f64; 3]> {
+        let c = mesh.rtc_translation.unwrap();
+        mesh.geometry
+            .vertices
+            .chunks_exact(3)
+            .map(|v| [v[0] as f64 + c.x, v[1] as f64 + c.y, v[2] as f64 + c.z])
+            .collect()
+    }
+
+    fn lerp(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+        [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
+    }
+
+    fn altitude([x, y, z]: [f64; 3]) -> f64 {
+        WGS84_64
+            .xyz_to_lle(XYZ {
+                x: Meters::new(x),
+                y: Meters::new(y),
+                z: Meters::new(z),
+            })
+            .height
+            .val()
+    }
+
+    fn coords() -> impl Strategy<Value = TileXYZ> {
+        (0usize..=12).prop_flat_map(|z| {
+            (0..1usize << z, 0..1usize << z).prop_map(move |(x, y)| TileXYZ { x, y, z })
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        /// The middle of every mesh edge is at most the tile's tolerance
+        /// below the height its two ends share, at any zoom level and on flat
+        /// ground and relief alike: a chord does not cut through the globe.
+        #[test]
+        fn mesh_edges_follow_the_curve_of_the_globe(
+            coords in coords(),
+            base in -6000f64..6000.,
+            amplitude in prop_oneof![Just(0.), 0f64..3000.],
+            waves in 1f64..2000.,
+        ) {
+            let tolerance = max_mesh_error(&context(coords), &WGS84_64);
+            let mesh = mesh_of(coords, &world_grid(&coords, base, amplitude, waves));
+            let positions = positions(&mesh);
+            for triangle in mesh.geometry.indices.chunks_exact(3) {
+                for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                    let (a, b) = (triangle[i] as usize, triangle[j] as usize);
+                    let ends = (mesh.heights[a] + mesh.heights[b]) as f64 / 2.;
+                    let sag = ends - altitude(lerp(positions[a], positions[b], 0.5));
+                    // 1 %: the estimate takes the globe for a sphere. 1 m:
+                    // vertices are f32.
+                    prop_assert!(
+                        sag <= tolerance * 1.01 + 1.,
+                        "{coords:?}: an edge sags {sag} m, tolerance {tolerance} m"
+                    );
+                }
+            }
+        }
+
+        /// Where two tiles of one zoom level meet, their edges are apart by
+        /// less than the skirt that covers the gap.
+        #[test]
+        fn neighbouring_tiles_meet_within_the_skirt(
+            west in coords().prop_filter("a neighbour to the east", |c| c.z > 0),
+            base in -6000f64..6000.,
+            amplitude in prop_oneof![Just(0.), 0f64..3000.],
+            waves in 1f64..50.,
+        ) {
+            let east = TileXYZ { x: (west.x + 1) % (1 << west.z), ..west };
+            // The vertices of the meridian the tiles share, south to north.
+            let border = |coords: TileXYZ, u: f32| {
+                let mesh = mesh_of(coords, &world_grid(&coords, base, amplitude, waves));
+                let mut border: Vec<_> = positions(&mesh)
+                    .into_iter()
+                    .zip(mesh.geometry.uvs.chunks_exact(2))
+                    .filter(|(_, uv)| uv[0] == u)
+                    .map(|(position, uv)| (uv[1] as f64, position))
+                    .collect();
+                border.sort_by(|a, b| a.0.total_cmp(&b.0));
+                border
+            };
+            let height_at = |border: &[(f64, [f64; 3])], v: f64| {
+                let next = border.partition_point(|b| b.0 < v).clamp(1, border.len() - 1);
+                let (a, b) = (border[next - 1], border[next]);
+                altitude(lerp(a.1, b.1, (v - a.0) / (b.0 - a.0)))
+            };
+            let (left, right) = (border(west, 1.), border(east, 0.));
+            let skirt = calculate_skirt_height(&WGS84_64, west.z, 1.) as f64;
+            for i in 0..=GRID {
+                let v = i as f64 / GRID as f64;
+                let gap = (height_at(&left, v) - height_at(&right, v)).abs();
+                prop_assert!(gap < skirt, "{west:?}: {gap} m apart at v {v}, skirt {skirt} m");
+            }
+        }
+    }
+
+    /// The curve of the globe is far below the tolerance of a high-zoom tile,
+    /// so its mesh is the one the heights alone give.
+    #[test]
+    fn a_high_zoom_mesh_depends_on_the_heights_only() {
+        let coords = TileXYZ {
+            x: 14480,
+            y: 6544,
+            z: 14,
+        };
+        let grid = world_grid(&coords, 1000., 400., 60_000.);
+        let mut martini = Martini::new(GRID as u32 + 1);
+        let read = |x: usize, y: usize| grid[y.min(GRID - 1) * GRID + x.min(GRID - 1)] as f64;
+        let (_, by_heights, _) = martini.create_terrain(&read).construct_mesh(
+            &mut martini,
+            max_mesh_error(&context(coords), &WGS84_64),
+            &mut |(u, v)| (u, v, 0.),
+        );
+        assert!(by_heights.len() > 600, "{}", by_heights.len());
+        assert_eq!(mesh_of(coords, &grid).geometry.indices, by_heights);
+    }
 
     /// Meshing a decoded height grid must produce the same mesh as meshing
     /// the DEM pixels it was decoded from: that is what makes an upsampled

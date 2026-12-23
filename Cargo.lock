@@ -2449,6 +2449,7 @@ dependencies = [
  "navara_source",
  "navara_texture_fragment",
  "navara_window",
+ "proptest",
  "quantized-mesh",
 ]
 
