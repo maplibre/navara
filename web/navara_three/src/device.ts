@@ -334,14 +334,14 @@ export const LOD_FOG_DESKTOP_LOW_MEMORY: LodFogSettings = {
   density: 2.5e-4,
   sseFactor: 3.0,
 };
-/** Mobile with >= 4GB device memory. */
+/** Mobile with >= 4GB or unreported device memory (iOS Safari). */
 export const LOD_FOG_MOBILE: LodFogSettings = {
   enabled: true,
   density: 1.0e-2,
-  sseFactor: 6.0,
+  sseFactor: 3.0,
 };
-/** Low-memory or unknown mobile (iOS Safari has no deviceMemory): far
- * scenery runs markedly coarser to keep the working set small. */
+/** Mobile reporting < 4GB device memory: far scenery runs markedly coarser to
+ * keep the working set small. */
 export const LOD_FOG_MOBILE_LOW_MEMORY: LodFogSettings = {
   enabled: true,
   density: 1.0e-1,
@@ -351,7 +351,8 @@ export const LOD_FOG_MOBILE_LOW_MEMORY: LodFogSettings = {
 /**
  * Default LOD fog settings for the current device, scaled by the reported
  * device memory: low-memory devices get a stronger distance-based LOD
- * degrade so the tile working set stays small.
+ * degrade so the tile working set stays small. A mobile that does not report
+ * its memory gets the >= 4GB preset, as in {@link getDefaultCacheBytes}.
  */
 export function getDefaultLodFog(
   inputs?: DefaultCacheBytesInputs,
@@ -364,7 +365,7 @@ export function getDefaultLodFog(
       : (navigator as NavigatorWithDeviceMemory).deviceMemory);
 
   if (isMobile) {
-    return deviceMemoryGB !== undefined && deviceMemoryGB >= 4
+    return deviceMemoryGB === undefined || deviceMemoryGB >= 4
       ? LOD_FOG_MOBILE
       : LOD_FOG_MOBILE_LOW_MEMORY;
   }

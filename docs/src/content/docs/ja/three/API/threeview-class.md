@@ -431,7 +431,7 @@ type LodFogSettings = {
 };
 ```
 
-**Default:** デバイスメモリ依存。デスクトップ: `{ density: 2.0e-4, sseFactor: 2.0 }`。低メモリデバイスではタイルのワーキングセットを小さく保つため、より強いカーブが適用されます。`getDefaultLodFog()` を参照してください。
+**Default:** デバイスメモリ依存。デスクトップ: `{ density: 2.0e-4, sseFactor: 2.0 }`。モバイル: `{ density: 1.0e-2, sseFactor: 3.0 }`（メモリ量を報告しない iOS Safari も同じ）。4 GB 未満と報告するデバイスではタイルのワーキングセットを小さく保つため、より強いカーブが適用されます。`getDefaultLodFog()` を参照してください。
 
 **Example:**
 
