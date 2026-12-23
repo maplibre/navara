@@ -34,13 +34,6 @@ export abstract class MeshDescWithSelectiveEffect<
   protected _effectIds: string[] = [];
   private _onSlotsChanged = () => {
     this.updateEffectIdsMask();
-    // Slot count changes can flip the pass returned by getPassKey()
-    // (mrt <-> opaque), so re-evaluate scene placement.
-    this.onPassKeyChange();
-  };
-
-  private _onGBufferChanged = () => {
-    this.onPassKeyChange();
   };
 
   constructor(view: ThreeView, ctx: ViewContext, config?: Config) {
@@ -49,26 +42,13 @@ export abstract class MeshDescWithSelectiveEffect<
     this._effectIds = resolvedConfig.effectIds ?? [];
   }
 
+  /**
+   * The MRT scene holds what these meshes have to sort and blend with: the
+   * layers' features, the glTF models and, when it is see-through, the globe.
+   * The opaque scene is drawn over it afterwards.
+   */
   protected override getPassKey(): PassKey {
-    // When at least one selective effect is registered on this view, all
-    // SE-capable meshes must share the MRT depth/color path so the depth
-    // ordering between SE participants stays consistent — an empty
-    // effectIds list still has to coexist with non-empty siblings, and is
-    // expressed by effectIdsMask=0 rather than by falling back to opaque.
-    if (this.ctx.selectiveEffectRegistry.slotCount > 0) {
-      return "mrt";
-    }
-    // Likewise while any optional G-buffer is allocated: outside the MRT pass
-    // the mesh leaves the G-buffer holding what lies behind it, and effects
-    // reading those buffers shade "through" it.
-    if (Object.values(this.view.buffers).some(Boolean)) {
-      return "mrt";
-    }
-    if (this.ctx._mrtPassRequired) {
-      return "mrt";
-    }
-    // Otherwise MRT participation is pure overhead.
-    return super.getPassKey();
+    return "mrt";
   }
 
   override onCreate() {
@@ -79,8 +59,6 @@ export abstract class MeshDescWithSelectiveEffect<
 
     // Recompute mask when slot assignments change (effect added/removed)
     this.ctx.on("effectSlotsChanged", this._onSlotsChanged);
-    // G-buffer allocation changes also flip getPassKey() (mrt <-> opaque).
-    this.ctx.on("gbufferChanged", this._onGBufferChanged);
   }
 
   override onUpdateConfig(updates: UpdateConfig): void {
@@ -136,7 +114,6 @@ export abstract class MeshDescWithSelectiveEffect<
 
     // Unsubscribe from slot changes
     this.ctx.off("effectSlotsChanged", this._onSlotsChanged);
-    this.ctx.off("gbufferChanged", this._onGBufferChanged);
 
     super.onDestroy();
   }

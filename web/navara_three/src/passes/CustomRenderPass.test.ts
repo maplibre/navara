@@ -31,6 +31,7 @@ const createScenes = (): Scenes => ({
   draped: new Scene(),
   opaque: new Scene(),
   transparent: new Scene(),
+  background: new Scene(),
   skyEnvMap: new Scene(),
 });
 

@@ -42,11 +42,11 @@ export class SkyMeshDesc extends MeshDesc<
     this.config = config;
   }
 
-  getPassKey(): "opaque" | "skyEnvMap" {
+  getPassKey(): "background" | "skyEnvMap" {
     if (this.config.sky?.envMap) {
       return "skyEnvMap";
     }
-    return "opaque";
+    return "background";
   }
 
   createMesh() {

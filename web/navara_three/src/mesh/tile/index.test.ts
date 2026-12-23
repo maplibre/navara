@@ -788,6 +788,7 @@ describe("TileMesh scene placement", () => {
       draped: new Scene(),
       opaque: new Scene(),
       transparent: new Scene(),
+      background: new Scene(),
       skyEnvMap: new Scene(),
     };
     const tiles = Array.from({ length: 1001 }, () => shownTile(scenes));

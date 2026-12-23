@@ -57,14 +57,15 @@ See [ThreeView Properties](../../../three/api/threeview-properties/).
 
 #### ctx Properties
 
-| Property                 | Description                                   |
-| ------------------------ | --------------------------------------------- |
-| `ctx.scenes.opaque`      | Scene for opaque objects                      |
-| `ctx.scenes.transparent` | Scene for transparent objects                 |
-| `ctx.scenes.mrt`         | Scene for selective effects (Bloom / Outline) |
-| `ctx.scenes.skyEnvMap`   | Scene for environment maps                    |
-| `ctx.scenes.light`       | Scene for lights                              |
-| `ctx.scenes.draped`      | Scene for terrain-draped meshes               |
+| Property                 | Description                                            |
+| ------------------------ | ------------------------------------------------------ |
+| `ctx.scenes.opaque`      | Scene for opaque objects                               |
+| `ctx.scenes.transparent` | Scene for transparent objects                          |
+| `ctx.scenes.mrt`         | Scene for meshes drawn into the G-buffer               |
+| `ctx.scenes.background`  | Scene for what lies behind everything, such as the sky |
+| `ctx.scenes.skyEnvMap`   | Scene for environment maps                             |
+| `ctx.scenes.light`       | Scene for lights                                       |
+| `ctx.scenes.draped`      | Scene for terrain-draped meshes                        |
 
 #### Pass Management
 
@@ -267,8 +268,6 @@ The normal, effectIds, emissive, shadow and globeNormal buffers are optional: th
 
 An effect whose needs depend on its own configuration overrides `getRequiredBuffers()` instead. The override replaces the static entirely, so declare one or the other. It is read before `onCreate()`, so derive the result from the constructor config, and emit `gbufferRequirementsChanged` on `ctx` when an `update()` changes it. The view then re-derives the buffers. When the new attachments would exceed the device's `MAX_DRAW_BUFFERS`, the view logs an error and keeps the previous buffers. `addEffect()` and `addMesh()` throw in that case instead, unless the descriptor's buffers are already allocated.
 
-Meshes that support selective effects render in the G-buffer pass only while a selective effect or an optional buffer is active. An effect composited over the G-buffer output that may need no buffer at all sets `static requiresMrtPass = true` to keep them there, so they still sort with the pass's transparent content (aerial perspective does this).
-
 ```typescript
 import { type GBufferName } from "@navaramap/three";
 
@@ -344,13 +343,18 @@ type MyMeshUpdate = MeshUpdate & MyMeshDescription;
 
 You can override `getPassKey()` to change the scene where the mesh is rendered.
 
-| PassKey         | Description                             |
-| --------------- | --------------------------------------- |
-| `"opaque"`      | Opaque rendering (default)              |
-| `"transparent"` | Transparent rendering                   |
-| `"mrt"`         | For selective effects (Bloom / Outline) |
-| `"skyEnvMap"`   | For environment maps                    |
-| `"draped"`      | For terrain-draped rendering            |
+| PassKey         | Description                                                                |
+| --------------- | -------------------------------------------------------------------------- |
+| `"opaque"`      | Opaque rendering (default)                                                 |
+| `"transparent"` | Transparent rendering                                                      |
+| `"mrt"`         | Drawn into the G-buffer, with the layers' features and the built-in meshes |
+| `"background"`  | Drawn behind the globe and every other scene, such as a sky                |
+| `"skyEnvMap"`   | For environment maps                                                       |
+| `"draped"`      | For terrain-draped rendering                                               |
+
+A mesh in the `"opaque"` pass is drawn after everything in the `"mrt"` pass. It covers a see-through object there even when that object is in front of it, and it disappears behind a see-through object that writes depth, such as an extruded polygon. When your mesh can overlap see-through features, models or built-in meshes, return `"mrt"`. Built-in Three.js materials need nothing else, and a custom `ShaderMaterial` needs [`setupMaterialForMRT()`](#g-buffer-mrt-output).
+
+A `"background"` mesh is drawn only where no globe is, and what is see-through in front of it blends with it. Its material writes color only, so set `depthWrite: false` and leave out `setupMaterialForMRT()`.
 
 In the `"draped"` pass, a `DrapedMesh` is painted onto the terrain where its volume meets the ground. A lit built-in material such as `MeshLambertMaterial` is shaded with the terrain's normal and position under each pixel, while a custom `ShaderMaterial` is shaded on its own volume. A `DrapedMesh` casts no shadow while draped.
 
@@ -786,7 +790,7 @@ export const MY_BOXES_SHADER_CASES = defineMeshShaderCases<MyBoxesConfig>({
     {
       name: "default",
       config: { boxes: { children: [{}] } },
-      passKeys: ["opaque"],
+      passKeys: ["mrt"],
     },
   ],
 });

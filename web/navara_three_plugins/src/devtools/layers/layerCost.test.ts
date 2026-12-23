@@ -29,6 +29,7 @@ function contextWithGlobe(...meshes: Mesh[]): ViewContext {
   for (const mesh of meshes) globe.add(mesh);
   return {
     scenes: {
+      background: new Scene(),
       mrt: new Scene(),
       opaque: new Scene(),
       transparent: new Scene(),
@@ -40,6 +41,18 @@ function contextWithGlobe(...meshes: Mesh[]): ViewContext {
 const rgba = (size: number) => size * size * 4;
 
 describe("collectLayerCosts", () => {
+  it("counts what the background scene draws", () => {
+    const ctx = contextWithGlobe();
+    const map = new WebGLRenderTarget(16, 16).texture;
+    ctx.scenes.background.add(
+      new Mesh(new BufferGeometry(), new MeshBasicMaterial({ map })),
+    );
+
+    const [cost] = collectLayerCosts(ctx).values();
+
+    expect(cost?.textureBytes).toBe(rgba(16));
+  });
+
   it("counts a tile's atlas and each drape target in its texture array", () => {
     const atlas = new WebGLRenderTarget(16, 16).texture;
     const drape = new WebGLRenderTarget(8, 8).texture;

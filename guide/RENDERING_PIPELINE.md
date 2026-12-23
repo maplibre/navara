@@ -71,6 +71,7 @@ surface behind them.
 | scene         | rendered by                                                | writes G-buffer?                               |
 | ------------- | ---------------------------------------------------------- | ---------------------------------------------- |
 | `globe`       | `CustomRenderPass`                                         | **yes** — terrain/basemap tiles                |
+| `background`  | `CustomRenderPass`, after the globe and before the rest    | no — the color attachment only                 |
 | `mrt`         | `CustomRenderPass`                                         | **yes** — meshes participating in the G-buffer |
 | `draped`      | `CustomRenderPass` (stencil draping)                       | **yes**                                        |
 | `opaque`      | `CustomRenderPass`, but _after_ the G-buffer copy          | no — composer input only                       |
@@ -79,16 +80,24 @@ surface behind them.
 | `skyEnvMap`   | `SkyEnvMapPass`                                            | no                                             |
 
 A mesh desc chooses its scene via `MeshDesc.getPassKey()` (default
-`"opaque"`). `MeshDescWithSelectiveEffect` overrides it: SE-capable meshes go
-to `"mrt"` when **either** a selective effect is registered
-(`selectiveEffectRegistry.slotCount > 0`), **or** any optional G-buffer is
-allocated (`view.buffers`), **or** an active effect sets `static
-requiresMrtPass` (aerial perspective, which may need no buffer). The second
-condition matters: a mesh outside the MRT pass leaves the G-buffer holding
-whatever is _behind_ it, so buffer-reading effects (deferred lighting, SSAO, …)
-would shade "through" the mesh. The third keeps the meshes sorting with the
-MRT pass's transparent content. Placement is re-evaluated on the
-`effectSlotsChanged` and `gbufferChanged` ViewContext events.
+`"opaque"`). The built-in meshes (`MeshDescWithSelectiveEffect`: boxes, spheres,
+polygons, 3D text, …) and the glTF models always go to `"mrt"`, for two
+reasons. A mesh outside the G-buffer leaves it holding whatever is _behind_
+it, so buffer-reading effects (deferred lighting, SSAO, …) would shade
+"through" the mesh. And see-through content sorts and blends only with what is
+in the same scene: the `opaque` scene is drawn over the finished `mrt` one, so
+a mesh there overwrites a blended model in front of it, and fails the depth
+test behind a blended feature that writes depth. A user's `MeshDesc` stays in
+`opaque` unless it returns `"mrt"`, because a custom shader has to declare the
+G-buffer outputs there (`setupMaterialForMRT`).
+
+`background` holds the sky, the stars and the sky box. It is drawn right after
+the globe, against the globe's depth and before `hideUnderground: false`
+clears that depth, so it fills only the pixels around the globe, and blended
+content in `mrt` has it behind. It writes the color attachment alone:
+`CustomRenderPass.renderBackground` disables the other draw buffers for it,
+because its shaders declare no output for them, which WebGL rejects. Its
+materials must not write depth.
 
 `opaque`/`transparent` scene content is deliberately outside the G-buffer
 (cheap path for meshes that don't need it); be aware their pixels contribute
@@ -122,12 +131,15 @@ Per frame, in order:
    temporarily attached). Globe-only normal and depth are then copied out
    (`globeNormalCopyPass`, `globeDepthCopyPass`) for effects that need
    terrain-only data (e.g. clamped-polygon normals).
-4. **Underground / transparency handling** — depending on
+4. **Background** — the sky and what else lies around the globe, into the color
+   attachment alone, against the globe's depth (section 2). With a transparent
+   globe the color is cleared first, so the globe blends over it.
+5. **Underground / transparency handling** — depending on
    `globe.hideUnderground` / `globe.transparent`, depth is cleared and the
    globe+mrt scenes may be re-rendered together (`combinedScene`) so blending
    against the globe works; draped meshes render via stencil testing in
    between.
-5. **MRT scene** — meshes render into the G-buffer (blended meshes included —
+6. **MRT scene** — meshes render into the G-buffer (blended meshes included —
    see the A-channel invariant below). A polygon with `depthPrePass` adds a
    depth-only child (`colorWrite: false`) that three.js draws in the opaque
    list at `DEPTH_PRE_PASS_RENDER_ORDER`, after every other opaque mesh and
@@ -143,9 +155,15 @@ Per frame, in order:
    layer: all pre-passed depth is written before any of them blends, so the
    stencil only breaks ties at that depth. The stencil is cleared right before
    this scene, after the draped meshes are done with it.
-6. **Copy** — `RenderTargetCopyPass` copies G-buffer color (+ depth via
+
+   Within the opaque list and then the blended one, `renderOrder` comes before
+   the distance: the descriptors' meshes and glTF models keep three's default
+   of 0, and the layers' features follow at 1 and 2 (`renderOrder.ts`). So a
+   layer's polyline, which skips the depth test, shows over every mesh, and a
+   blended mesh that writes depth hides the blended features behind it.
+7. **Copy** — `RenderTargetCopyPass` copies G-buffer color (+ depth via
    `gl_FragDepth`) into the composer's input buffer.
-7. **Opaque scene** — rendered directly into the composer input (no G-buffer
+8. **Opaque scene** — rendered directly into the composer input (no G-buffer
    writes), then the combined depth is copied for downstream effects
    (`allDepthCopyPass`).
 
@@ -346,20 +364,18 @@ Materials can come from anywhere (built-ins, enhancers, user
 keep complete. Instead `CustomRenderPass.stampGBufferDefines()` traverses the
 scenes and stamps every material it finds. Two scene sets, two define sets:
 
-| Scenes                                 | Stamped defines                                                                                                                                                                      |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `globe`, `mrt`, `draped` (G-buffer)    | buffer enable/location (`USE_GBUFFER_*`, `*_LOCATION`), blended flag (`NVR_BLENDED`, synced from `material.transparent` on every visit), scene-level lit default (`NVR_UNLIT_SCENE`) |
-| `opaque`, `transparent` (forward-only) | scene-level lit default (`NVR_UNLIT_SCENE`) only                                                                                                                                     |
+| Scenes                                               | Stamped defines                                                                                                                                                                      |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `globe`, `mrt`, `draped` (G-buffer)                  | buffer enable/location (`USE_GBUFFER_*`, `*_LOCATION`), blended flag (`NVR_BLENDED`, synced from `material.transparent` on every visit), scene-level lit default (`NVR_UNLIT_SCENE`) |
+| `background`, `opaque`, `transparent` (forward-only) | scene-level lit default (`NVR_UNLIT_SCENE`) only                                                                                                                                     |
 
 `NVR_UNLIT_SCENE` is a _lighting_ define, not a G-buffer one, so it must reach
-the forward-only scenes too — a mesh sits there whenever no selective effect
-and no optional buffer routes it to the MRT pass (see section 2), and
-`view.lit` has to apply to it all the same. The G-buffer defines must **not**
+the forward-only scenes too: `view.lit` applies to a mesh there all the same. The G-buffer defines must **not**
 be stamped there: those materials would declare outputs the single-attachment
 target has no room for. The two sets are tracked by separate `WeakSet`s, so a
 material first visited in `opaque` still receives the G-buffer defines when it
-later moves to `mrt`. The reverse move (a mesh re-routed to `opaque` once its
-last selective effect is gone) is reconciled by the forward traversal: a
+later moves to `mrt`. The reverse move (a mesh whose `getPassKey()` turns to
+`opaque`) is reconciled by the forward traversal: a
 material that carries G-buffer defines but was not met in any G-buffer scene
 during the same traversal has them cleared. A material shared by both scene
 sets keeps them — the G-buffer needs the outputs, the forward pass merely
@@ -568,7 +584,7 @@ level of detail, shading, sky env map and invariants are in
 ## 11. Lightweight skybox
 
 `SkyBoxMeshDesc` renders a single fullscreen triangle at far depth in the
-`opaque` scene with premultiplied normal alpha blending. Its shaders approximate the sky
+`background` scene with premultiplied normal alpha blending. Its shaders approximate the sky
 without atmosphere LUTs, texture fetches, or ray marching. The configured
 `dayColor`, `nightColor`, and `sunColor` remain the palette controls.
 

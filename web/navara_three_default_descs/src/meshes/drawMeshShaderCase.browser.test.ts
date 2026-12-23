@@ -160,7 +160,7 @@ export const MY_BOXES_SHADER_CASES = defineMeshShaderCases<MyBoxesConfig>({
     {
       name: "default",
       config: { boxes: { children: [{}] } },
-      passKeys: ["opaque"],
+      passKeys: ["mrt"],
     },
   ],
 });

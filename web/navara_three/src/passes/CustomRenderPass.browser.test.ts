@@ -6,6 +6,7 @@ import {
   GLSL3,
   Group,
   Mesh,
+  MeshBasicMaterial,
   MeshLambertMaterial,
   MeshStandardMaterial,
   NearestFilter,
@@ -323,6 +324,7 @@ function createScenes(): Scenes {
     draped: new Scene(),
     opaque: new Scene(),
     transparent: new Scene(),
+    background: new Scene(),
     skyEnvMap: new Scene(),
   };
 }
@@ -1032,5 +1034,112 @@ describe.each(Object.entries(DEPTH_MODES))(
         expect(mismatches.list).toEqual([]);
       },
     );
+  },
+);
+
+// The background (a sky) lies behind the globe and what the mrt scene
+// blends, and writes the color alone. A shader without G-buffer outputs
+// that is drawn with their attachments enabled is a WebGL error. Faults
+// planted by hand (2026-12-23) that fail cases here: all attachments left
+// enabled, only the color one enabled afterwards, and the background drawn
+// before the color is cleared for blending, after the depth is cleared for
+// the underground, or after the mrt scene.
+describe.each(Object.entries(DEPTH_MODES))(
+  "%s depth, background",
+  (_, mode) => {
+    const renderer = createRenderer(mode);
+    const reader = renderer && new TextureReader(renderer);
+    afterAll(() => {
+      reader?.dispose();
+      renderer?.dispose();
+    });
+
+    const skyColor = new Color(0.1, 0.3, 0.9);
+    const globeColor = new Color(0.2, 0.4, 0.6);
+    const meshColor = new Color(0.8, 0.2, 0.1);
+    const over = (back: Color) =>
+      meshColor
+        .clone()
+        .multiplyScalar(0.5)
+        .add(back.clone().multiplyScalar(0.5))
+        .toArray();
+
+    const GLOBES: [string, Globe][] = [
+      ["the globe's defaults", GLOBE],
+      [
+        "the underground shown",
+        { hideUnderground: false, transparent: false } as Globe,
+      ],
+      [
+        "a transparent globe",
+        { hideUnderground: true, transparent: true } as Globe,
+      ],
+    ];
+
+    it
+      .skipIf(!renderer)
+      .each(
+        GLOBES.flatMap(([globeName, globe]) =>
+          LAYOUTS.map(
+            ([layoutName, layout]) =>
+              [globeName, layoutName, globe, layout] as const,
+          ),
+        ),
+      )("draws it behind the rest with %s and %s", (_, __, globe, layout) => {
+      if (!renderer || !reader) return;
+      const scenes = createScenes();
+      const sky = new MeshBasicMaterial({ color: skyColor, depthWrite: false });
+      scenes.background.add(plane(sky, [0, 0, -500], 2000));
+      // The globe covers the right half, the blended mesh the upper one.
+      scenes.globe.add(plane(lambert(globeColor), [50, 0, -50], 100));
+      const mesh = plane(lambert(meshColor, undefined, true), [0, 10, -10], 20);
+      mesh.scale.x = 2;
+      scenes.mrt.add(mesh);
+      const { pass, render, dispose } = createPass(
+        renderer,
+        scenes,
+        layout,
+        false,
+        globe,
+      );
+      render();
+
+      const mismatches = new Mismatches();
+      const { textures } = pass.gbufferRenderTarget;
+      const color = reader.read(textures[0]);
+      const rgb = (pixel: Pixel) => at(color, pixel).slice(0, 3);
+      mismatches.close(rgb(BOTTOM_LEFT), skyColor.toArray(), "the sky");
+      mismatches.close(rgb(BOTTOM_RIGHT), globeColor.toArray(), "the globe");
+      mismatches.close(rgb(TOP_LEFT), over(skyColor), "the mesh over the sky");
+      mismatches.close(
+        rgb(TOP_RIGHT),
+        over(globeColor),
+        "the mesh over the globe",
+      );
+      for (const [i, texture] of textures.entries()) {
+        if (i === 0) continue;
+        const pixels = reader.read(texture);
+        mismatches.close(
+          at(pixels, BOTTOM_LEFT),
+          [0, 0, 0, 0],
+          `attachment ${i} under the sky`,
+        );
+      }
+      // Drawn after the background, so its outputs must be enabled again.
+      if (layout.normal) {
+        const normal = reader.read(
+          attachment(pass.gbufferRenderTarget, pass.textureIndex.normal),
+        );
+        mismatches.close(
+          at(normal, TOP_LEFT).slice(2),
+          [0, 1],
+          "normal BA, the mesh",
+        );
+      }
+      const error = renderer.getContext().getError();
+      mismatches.check(error === 0, `WebGL error 0x${error.toString(16)}`);
+      dispose();
+      expect(mismatches.list).toEqual([]);
+    });
   },
 );

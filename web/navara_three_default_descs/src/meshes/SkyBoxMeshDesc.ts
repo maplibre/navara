@@ -75,6 +75,7 @@ export function createSkyBoxMesh(
   material.fragmentShader = SkyBoxFS;
   material.transparent = true;
   material.premultipliedAlpha = true;
+  material.depthWrite = false;
 
   const dayColor = cfg.dayColor.toArray();
   const nightColor = cfg.nightColor.toArray();
@@ -118,6 +119,10 @@ export class SkyBoxMeshDesc extends MeshDesc<
   constructor(view: ThreeView, ctx: ViewContext, config: SkyBoxMeshConfig) {
     super(view, ctx, config);
     this.config = config;
+  }
+
+  getPassKey(): "background" {
+    return "background";
   }
 
   createMesh() {

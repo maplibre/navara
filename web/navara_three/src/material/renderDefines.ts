@@ -14,10 +14,14 @@ import {
 export const GBUFFER_PASS_KEYS = ["globe", "mrt", "draped"] as const;
 
 /**
- * The scenes drawn after the G-buffer, to the color buffer alone: their
- * materials must declare no G-buffer output.
+ * The scenes drawn to the color buffer alone: their materials must declare
+ * no G-buffer output.
  */
-export const FORWARD_PASS_KEYS = ["opaque", "transparent"] as const;
+export const FORWARD_PASS_KEYS = [
+  "background",
+  "opaque",
+  "transparent",
+] as const;
 
 /** What decides the defines a material is drawn with. */
 export type RenderDefineState = {

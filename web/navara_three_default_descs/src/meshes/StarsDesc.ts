@@ -27,8 +27,8 @@ export class StarsDesc extends MeshDesc<StarsConfig, StarsUpdate, Stars> {
     this.config = config;
   }
 
-  getPassKey(): "opaque" | "transparent" {
-    return "opaque";
+  getPassKey(): "background" {
+    return "background";
   }
 
   createMesh() {

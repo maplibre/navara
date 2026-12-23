@@ -55,6 +55,7 @@ const makeCtx = () =>
       opaque: new Scene(),
       transparent: new Scene(),
       mrt: new Scene(),
+      background: new Scene(),
       skyEnvMap: new Scene(),
       draped: new Scene(),
     },

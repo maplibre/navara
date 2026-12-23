@@ -99,6 +99,7 @@ export class RenderPassOrchestrator {
   scenes = {
     mrt: new Scene(),
     globe: new Scene(),
+    background: new Scene(),
     draped: new Scene(),
     opaque: new Scene(),
     transparent: new Scene(),

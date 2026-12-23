@@ -146,12 +146,12 @@ const sky = defineMeshShaderCases<SkyCase>({
     {
       name: "with the sun and moon",
       config: { sky: {} },
-      passKeys: ["opaque"],
+      passKeys: ["background"],
     },
     {
       name: "without the sun and moon",
       config: { sky: { sun: false, moon: false } },
-      passKeys: ["opaque"],
+      passKeys: ["background"],
     },
     {
       name: "as an environment map",
@@ -161,12 +161,12 @@ const sky = defineMeshShaderCases<SkyCase>({
     {
       name: "with the atmosphere's textures",
       config: { sky: {}, atmosphere: true },
-      passKeys: ["opaque"],
+      passKeys: ["background"],
     },
     {
       name: "with the atmosphere's textures and a shadow length",
       config: { sky: {}, atmosphere: true, shadowLength: true },
-      passKeys: ["opaque"],
+      passKeys: ["background"],
     },
   ],
 });
@@ -205,16 +205,20 @@ const stars = defineMeshShaderCases<StarsCase>({
     return built.raw;
   },
   cases: [
-    { name: "as the background", config: { stars: {} }, passKeys: ["opaque"] },
+    {
+      name: "as the background",
+      config: { stars: {} },
+      passKeys: ["background"],
+    },
     {
       name: "in front of the sky",
       config: { stars: { background: false } },
-      passKeys: ["opaque"],
+      passKeys: ["background"],
     },
     {
       name: "with the atmosphere's textures",
       config: { stars: {}, atmosphere: true },
-      passKeys: ["opaque"],
+      passKeys: ["background"],
     },
   ],
 });
@@ -308,13 +312,6 @@ const arrowHelper = defineMeshShaderCases({
   ],
 });
 
-/**
- * The scenes a mesh with selective effects is drawn in: the opaque scene,
- * and the MRT scene while an effect, a G-buffer or the MRT pass needs it
- * (`MeshDescWithSelectiveEffect.getPassKey`).
- */
-const SELECTIVE_EFFECT_PASS_KEYS = ["opaque", "mrt"];
-
 /** Half opaque, which the view blends. */
 const SEE_THROUGH = { transparent: true, opacity: 0.5 };
 
@@ -325,18 +322,18 @@ const boxes = defineMeshShaderCases({
     {
       name: "opaque",
       config: { box: {} },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "transparent",
       config: { box: SEE_THROUGH },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     { name: "draped", config: { box: { draped: true } }, passKeys: ["draped"] },
     {
       name: "pickable",
       config: { box: {}, pickable: true },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
       pickable: true,
     },
   ],
@@ -349,17 +346,17 @@ const spheres = defineMeshShaderCases({
     {
       name: "opaque",
       config: { sphere: {} },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "transparent",
       config: { sphere: SEE_THROUGH },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "pickable",
       config: { sphere: {}, pickable: true },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
       pickable: true,
     },
   ],
@@ -372,12 +369,12 @@ const cylinders = defineMeshShaderCases({
     {
       name: "opaque",
       config: { cylinder: {} },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "transparent",
       config: { cylinder: SEE_THROUGH },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "draped",
@@ -387,7 +384,7 @@ const cylinders = defineMeshShaderCases({
     {
       name: "pickable",
       config: { cylinder: {}, pickable: true },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
       pickable: true,
     },
   ],
@@ -406,17 +403,17 @@ const tubes = defineMeshShaderCases({
     {
       name: "opaque",
       config: { tube: { points: TUBE_POINTS } },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "transparent",
       config: { tube: { points: TUBE_POINTS, ...SEE_THROUGH } },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "pickable",
       config: { tube: { points: TUBE_POINTS }, pickable: true },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
       pickable: true,
     },
   ],
@@ -429,17 +426,17 @@ const planes = defineMeshShaderCases({
     {
       name: "opaque",
       config: { plane: {} },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "transparent",
       config: { plane: SEE_THROUGH },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "pickable",
       config: { plane: {}, pickable: true },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
       pickable: true,
     },
   ],
@@ -456,7 +453,7 @@ const skyBox = defineMeshShaderCases({
   // The view's sun direction and camera, standing in.
   build: (config) =>
     createSkyBoxMesh(config, new Vector3(0, 0, 1), new Matrix4()),
-  cases: [{ name: "default", config: {}, passKeys: ["opaque"] }],
+  cases: [{ name: "default", config: {}, passKeys: ["background"] }],
 });
 
 /** A typeface.json font of one square glyph, `a`, which also stands for `?`. */
@@ -491,12 +488,12 @@ const text3D = defineMeshShaderCases<Text3DOptions>({
     {
       name: "opaque",
       config: { text: "a" },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "transparent",
       config: { text: "a", ...SEE_THROUGH },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
   ],
 });
@@ -514,17 +511,17 @@ const instancedBoxes = defineMeshShaderCases({
     {
       name: "opaque",
       config: { boxes: { children: CHILDREN } },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "transparent",
       config: { boxes: { children: CHILDREN, ...SEE_THROUGH } },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "pickable",
       config: { boxes: { children: CHILDREN }, pickable: true },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
       pickable: true,
     },
   ],
@@ -537,17 +534,17 @@ const instancedSpheres = defineMeshShaderCases({
     {
       name: "opaque",
       config: { spheres: { children: CHILDREN } },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "transparent",
       config: { spheres: { children: CHILDREN, ...SEE_THROUGH } },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "pickable",
       config: { spheres: { children: CHILDREN }, pickable: true },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
       pickable: true,
     },
   ],
@@ -560,17 +557,17 @@ const instancedCylinders = defineMeshShaderCases({
     {
       name: "opaque",
       config: { cylinders: { children: CHILDREN } },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "transparent",
       config: { cylinders: { children: CHILDREN, ...SEE_THROUGH } },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "pickable",
       config: { cylinders: { children: CHILDREN }, pickable: true },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
       pickable: true,
     },
   ],
@@ -583,17 +580,17 @@ const instancedPlanes = defineMeshShaderCases({
     {
       name: "opaque",
       config: { planes: { children: CHILDREN } },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "transparent",
       config: { planes: { children: CHILDREN, ...SEE_THROUGH } },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
     },
     {
       name: "pickable",
       config: { planes: { children: CHILDREN }, pickable: true },
-      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      passKeys: ["mrt"],
       pickable: true,
     },
   ],
