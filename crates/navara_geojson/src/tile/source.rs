@@ -83,6 +83,8 @@ impl VectorTileSource for GeoJsonTileSource {
         _rendered_tile: Entity,
         order: &OrderByDistance,
         _data_requester: Option<&DataRequester>,
+        // The source has a single layer.
+        _only_layers: Option<&[String]>,
     ) -> Option<Vec<Entity>> {
         let tile_data = self.vt.get_tile(
             tile.coords.z as u32,

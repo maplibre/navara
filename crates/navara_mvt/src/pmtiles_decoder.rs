@@ -15,7 +15,7 @@ use navara_tile_component::{TileHandle, VectorTile};
 
 #[cfg(not(feature = "delegated_worker"))]
 use crate::geometry::{MatchedLayerInfo, construct_geometry_multi_layer};
-use crate::source::OwnedMatchedLayerInfo;
+use crate::source::{OwnedMatchedLayerInfo, matched_layers};
 
 /// Decodes MVT tile payloads pulled from a PMTiles archive into geometry.
 pub struct MvtPmtilesDecoder {
@@ -40,7 +40,9 @@ impl TilePayloadDecoder for MvtPmtilesDecoder {
         tile_handle: TileHandle,
         rendered_tile: Entity,
         order: &OrderByDistance,
+        only_layers: Option<&[String]>,
     ) -> Option<Vec<Entity>> {
+        let layers = matched_layers(&self.layers, only_layers);
         #[cfg(feature = "delegated_worker")]
         {
             // Offload decompression + parsing to the shared worker task; the raw
@@ -55,7 +57,7 @@ impl TilePayloadDecoder for MvtPmtilesDecoder {
                 None,
                 tile.extent,
                 order,
-                &self.layers,
+                &layers,
                 pbf_handle,
                 false,
                 navara_parser::pmtiles::compression_to_code(compression),
@@ -71,11 +73,7 @@ impl TilePayloadDecoder for MvtPmtilesDecoder {
                 _ => navara_parser::pmtiles::decompress(compression, &raw).ok()?,
             };
 
-            let matched_layers: Vec<MatchedLayerInfo> = self
-                .layers
-                .iter()
-                .map(OwnedMatchedLayerInfo::as_ref)
-                .collect();
+            let matched_layers: Vec<MatchedLayerInfo> = layers.iter().map(|l| l.as_ref()).collect();
 
             construct_geometry_multi_layer(
                 commands,
@@ -95,5 +93,68 @@ impl TilePayloadDecoder for MvtPmtilesDecoder {
         navara_vector_tile::max_feature_height(
             self.layers.iter().flat_map(|l| l.appearances.iter()),
         )
+    }
+}
+
+#[cfg(all(test, feature = "delegated_worker"))]
+mod test {
+    use std::sync::Arc;
+
+    use bevy_ecs::{
+        system::{ResMut, RunSystemOnce},
+        world::World,
+    };
+    use navara_core::TileXYZ;
+
+    use super::*;
+    use crate::geometry::MvtParseFinalizeContext;
+
+    /// A layer added to a built tile is parsed without the tile's other
+    /// layers, whose features the tile already has.
+    #[test]
+    fn it_should_parse_only_the_layers_asked_for() {
+        let parsed = |world: &mut World, only: Option<Vec<String>>| -> Vec<String> {
+            world.init_resource::<BatchTable>();
+            world.init_resource::<BufferStore>();
+            world
+                .run_system_once(
+                    move |mut commands: Commands,
+                          mut batch_table: ResMut<BatchTable>,
+                          mut buf: ResMut<BufferStore>| {
+                        let layer = |id: &str| OwnedMatchedLayerInfo {
+                            layer_id: id.to_string(),
+                            appearances: Arc::default(),
+                            limit_layers: None,
+                        };
+                        let tile = VectorTile::new(TileXYZ { x: 0, y: 0, z: 0 }, 0., 0.);
+                        let pbf = buf.new_u8(vec![]);
+                        MvtPmtilesDecoder {
+                            layers: vec![layer("building"), layer("poi")],
+                        }
+                        .decode(
+                            &mut commands,
+                            &mut batch_table,
+                            &mut buf,
+                            pbf,
+                            Compression::None,
+                            &tile,
+                            0,
+                            Entity::PLACEHOLDER,
+                            &tile.load_order(),
+                            only.as_deref(),
+                        );
+                    },
+                )
+                .unwrap();
+            let parse = world
+                .query::<&MvtParseFinalizeContext>()
+                .single(world)
+                .unwrap();
+            parse.appearances.iter().map(|(id, _)| id.clone()).collect()
+        };
+
+        let only = Some(vec!["poi".to_string()]);
+        assert_eq!(parsed(&mut World::new(), only), ["poi"]);
+        assert_eq!(parsed(&mut World::new(), None), ["building", "poi"]);
     }
 }

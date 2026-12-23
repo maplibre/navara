@@ -10,8 +10,8 @@ use navara_feature_component::batch::BatchTable;
 use navara_material::Appearance;
 use navara_tile_component::{TileHandle, VectorTile};
 use navara_vector_tile::{
-    ReadyState, TileCacheManager, VectorTileSource, data_requester::VectorTileDataRequesterQuery,
-    max_feature_height,
+    ReadyState, SupplementRequest, TileCacheManager, VectorTileSource,
+    data_requester::VectorTileDataRequesterQuery, max_feature_height,
 };
 
 use crate::data_requester::{request_mvt_data, request_shared_mvt_data};
@@ -38,6 +38,17 @@ impl OwnedMatchedLayerInfo {
             limit_layers: &self.limit_layers,
         }
     }
+}
+
+/// The layers of `layers` in `only`, or all of them.
+pub(crate) fn matched_layers<'a>(
+    layers: &'a [OwnedMatchedLayerInfo],
+    only: Option<&[String]>,
+) -> Vec<&'a OwnedMatchedLayerInfo> {
+    layers
+        .iter()
+        .filter(|l| only.is_none_or(|only| only.contains(&l.layer_id)))
+        .collect()
 }
 
 /// MVT tile source implementing the VectorTileSource trait.
@@ -67,6 +78,23 @@ impl MvtSource {
             z: coords.z - up,
         }
     }
+
+    fn request(
+        &self,
+        commands: &mut Commands,
+        tile: &VectorTile,
+        handle: TileHandle,
+        buf: &mut BufferStore,
+        data_manager: &mut DataManager,
+        priority: Priority,
+    ) -> Entity {
+        let url = self.tile_url(tile.coords);
+        if self.data_coords(tile.coords) == tile.coords {
+            request_mvt_data(commands, tile, buf, url, handle, priority)
+        } else {
+            request_shared_mvt_data(commands, tile, buf, data_manager, url, handle, priority)
+        }
+    }
 }
 
 impl VectorTileSource for MvtSource {
@@ -85,25 +113,32 @@ impl VectorTileSource for MvtSource {
         data_requesters: &VectorTileDataRequesterQuery,
         priority: Priority,
     ) -> bool {
-        let url = self.tile_url(tile.coords);
-        let requested = if self.data_coords(tile.coords) == tile.coords {
-            request_mvt_data(commands, tile, buf, url, handle, data_requesters, priority)
-        } else {
-            request_shared_mvt_data(
-                commands,
-                tile,
-                buf,
-                data_manager,
-                url,
-                handle,
-                data_requesters,
-                priority,
-            )
-        };
-        if let Some(e) = requested {
-            tc.requested_tile_caches.insert(handle, e);
+        if matches!(tile.data_requester_entity_id, Some(e) if data_requesters.contains(e)) {
+            return false;
         }
-        requested.is_some()
+        let e = self.request(commands, tile, handle, buf, data_manager, priority);
+        tile.data_requester_entity_id = Some(e);
+        tc.requested_tile_caches.insert(handle, e);
+        true
+    }
+
+    fn request_supplement(
+        &mut self,
+        commands: &mut Commands,
+        tile: &VectorTile,
+        handle: TileHandle,
+        buf: &mut BufferStore,
+        data_manager: &mut DataManager,
+        priority: Priority,
+    ) -> SupplementRequest {
+        SupplementRequest::Requested(self.request(
+            commands,
+            tile,
+            handle,
+            buf,
+            data_manager,
+            priority,
+        ))
     }
 
     fn construct_geometry(
@@ -116,8 +151,10 @@ impl VectorTileSource for MvtSource {
         rendered_tile: Entity,
         order: &OrderByDistance,
         data_requester: Option<&DataRequester>,
+        only_layers: Option<&[String]>,
     ) -> Option<Vec<Entity>> {
         let data_req = data_requester?;
+        let layers = matched_layers(&self.layers, only_layers);
         let data_coords = self.data_coords(tile.coords);
         let drawn = (data_coords != tile.coords).then_some(tile.coords);
         // A detail tile's pbf is shared with the other detail tiles of its
@@ -140,7 +177,7 @@ impl VectorTileSource for MvtSource {
                 drawn,
                 tile.extent,
                 order,
-                &self.layers,
+                &layers,
                 data_req.handle,
                 shared_pbf,
                 0,
@@ -156,8 +193,7 @@ impl VectorTileSource for MvtSource {
                 buf.remove_u8(&data_req.handle)?
             };
 
-            let matched_layers: Vec<MatchedLayerInfo> =
-                self.layers.iter().map(|l| l.as_ref()).collect();
+            let matched_layers: Vec<MatchedLayerInfo> = layers.iter().map(|l| l.as_ref()).collect();
 
             construct_geometry_multi_layer(
                 commands,

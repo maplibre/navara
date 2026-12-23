@@ -6,12 +6,15 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_app::{App, PreUpdate, Update};
-use bevy_ecs::prelude::*;
+use bevy_ecs::{prelude::*, system::RunSystemOnce};
 use navara_buffer_store::BufferStore;
 use navara_camera::CameraFrustum;
+use navara_component::Deleted;
 use navara_core::{TileXYZ, WGS84_64};
+use navara_data_requester::{DataRequester, DataRequesterStatus};
 use navara_feature_component::{
     Dormant, DormantAfterCommit,
+    batch::{BatchTable, BatchedFeature},
     id::FeatureId,
     render::{PointRenderInformation, RenderableFeature},
 };
@@ -21,23 +24,25 @@ use navara_globe::Globe;
 use navara_layer::{LayerId, LayerStore};
 use navara_math::Transform;
 use navara_memory::{
-    MIN_RETAIN_FRAMES, MemoryLedger, SsePressure, TileCost, eviction::is_evictable,
-    reset_pending_evicted_gpu_bytes, update_sse_pressure,
+    MIN_RETAIN_FRAMES, MemoryLedger, ReserveEstimates, SsePressure, TileCost,
+    eviction::is_evictable, reset_pending_evicted_gpu_bytes, update_sse_pressure,
 };
 use navara_occluder::ellipsoidal_occluder::EllipsoidalOccluder;
 use navara_tile_component::{MinZoomDescentBudget, Tile, VectorTile, VectorTileQuadtree};
 use navara_window::Window;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::tile::render::RenderedTile;
+use crate::tile::render::{OwningVectorTile, RenderedTile, VectorTileGpuCost};
+use crate::tile::supplement::{TileSupplement, advance_supplements, supplement_source_tiles};
 use crate::tile::system::keep_drawn_descendants_tests::{
     Coords, MockSource, Scene, draped, look_with_fov, set_max_sse, setup, traversal_config,
     traverse,
 };
-use crate::tile::system::{clear_caches, enforce_memory_budget, update_tiles};
+use crate::tile::system::{clear_caches, enforce_memory_budget, transfer_mesh, update_tiles};
 use crate::tile::traverse::{raise_aabb, vector_tile_height_range};
 use crate::{
-    VectorResolveRevision, VectorTileFeatureMarker, VectorTileSourceResources,
+    AddedSourceLayers, VectorResolveRevision, VectorTileFeatureMarker, VectorTileSourceCache,
+    VectorTileSourceResources,
     layer::{resource::LayerResources, tile_cache_manager::TileCacheManager},
     source::TileSource,
 };
@@ -66,7 +71,11 @@ pub(super) struct Variant {
     pub(super) lone_children: bool,
 }
 
-/// Each built tile costs one byte.
+/// The layer the source starts with.
+pub(super) const FIRST_LAYER: &str = "test";
+
+/// Each built tile costs one byte, and so do the features of the layers
+/// added to it.
 pub(super) const TIGHT_BUDGET: u64 = 16;
 
 pub(super) const MIN_ZOOM: usize = 2;
@@ -176,6 +185,20 @@ pub(super) struct Reach {
     /// texturized layer, while loaded but not built, with tiles under it
     /// drawn.
     pub(super) root_held_unbuilt: bool,
+    /// The features of an added layer joined a drawn tile.
+    pub(super) joined_drawn: bool,
+    /// They joined a tile that had parsed to no features.
+    pub(super) joined_empty: bool,
+    /// A layer was added while a selected tile was still building.
+    pub(super) added_while_building: bool,
+    /// A tile waited for two supplements at once.
+    pub(super) two_supplements: bool,
+    /// The data of a supplement failed to load.
+    pub(super) supplement_failed: bool,
+    /// A layer was deleted while tiles waited for its features.
+    pub(super) deleted_while_waiting: bool,
+    /// A tile still waiting for features was destroyed.
+    pub(super) destroyed_while_waiting: bool,
     /// Passes run, tiles that stopped being drawn, and the most in one pass.
     pub(super) passes: usize,
     pub(super) hidden: usize,
@@ -183,7 +206,7 @@ pub(super) struct Reach {
 }
 
 impl Reach {
-    pub(super) const NAMES: [&'static str; 26] = [
+    pub(super) const NAMES: [&'static str; 33] = [
         "drawn",
         "zoom_in_handover",
         "zoom_out_handover",
@@ -210,9 +233,16 @@ impl Reach {
         "kept_under_absent",
         "kept_released_under_absent",
         "root_held_unbuilt",
+        "joined_drawn",
+        "joined_empty",
+        "added_while_building",
+        "two_supplements",
+        "supplement_failed",
+        "deleted_while_waiting",
+        "destroyed_while_waiting",
     ];
 
-    pub(super) fn flags(&self) -> [bool; 26] {
+    pub(super) fn flags(&self) -> [bool; 33] {
         [
             self.drawn,
             self.zoom_in_handover,
@@ -240,6 +270,13 @@ impl Reach {
             self.kept_under_absent,
             self.kept_released_under_absent,
             self.root_held_unbuilt,
+            self.joined_drawn,
+            self.joined_empty,
+            self.added_while_building,
+            self.two_supplements,
+            self.supplement_failed,
+            self.deleted_while_waiting,
+            self.destroyed_while_waiting,
         ]
     }
 }
@@ -302,9 +339,17 @@ pub(super) struct Explorer {
     /// that were loaded when it became so: they stand in for it while it
     /// stays selected.
     pub(super) kept_under_failed: BTreeMap<Coords, BTreeSet<Coords>>,
+    /// Per entry of `kept_under_failed`, the tiles under it still building
+    /// when it was taken.
+    pub(super) building_under_failed: BTreeMap<Coords, BTreeSet<Coords>>,
     /// Per entry of `kept_under_failed`, its tiles that were hidden or
     /// pooled when it was taken, or left the view since.
     pub(super) kept_hidden: BTreeMap<Coords, BTreeSet<Coords>>,
+    /// The layers added so far, each with its own ID.
+    pub(super) added_layers: usize,
+    /// Per tile, the layers whose data failed to load for it: it stays
+    /// without them until it is built again.
+    pub(super) failed_layers: BTreeMap<Entity, BTreeSet<String>>,
 }
 
 impl Explorer {
@@ -333,6 +378,9 @@ impl Explorer {
                 .min_zoom_descent = MinZoomDescentBudget::with_limit(MIN_ZOOM_BUDGET);
         }
         app.init_resource::<LayerStore>();
+        app.init_resource::<BatchTable>();
+        app.init_resource::<VectorTileSourceCache>();
+        app.init_resource::<ReserveEstimates>();
         app.insert_resource(MemoryLedger {
             budget_bytes: if variant.tight_budget {
                 Some(TIGHT_BUDGET)
@@ -341,12 +389,19 @@ impl Explorer {
             },
             ..Default::default()
         });
-        app.world_mut().spawn(LayerResources {
-            layer_id: "test".to_string(),
-            source: scene.source,
-            quadtree: scene.quadtree,
-            tile_cache_manager: scene.tile_cache_manager,
-        });
+        let layer = app
+            .world_mut()
+            .spawn(LayerResources {
+                layer_id: FIRST_LAYER.to_string(),
+                source: scene.source,
+                quadtree: scene.quadtree,
+                tile_cache_manager: scene.tile_cache_manager,
+            })
+            .id();
+        app.world_mut()
+            .get_mut::<VectorTileSourceResources>(scene.source)
+            .unwrap()
+            .add_layer_ref(layer);
         // The SSE degrade is not modelled: the pressure only drives the load
         // gate.
         {
@@ -357,7 +412,14 @@ impl Explorer {
         app.add_systems(PreUpdate, reset_pending_evicted_gpu_bytes);
         app.add_systems(
             Update,
+            (supplement_source_tiles, advance_supplements)
+                .chain()
+                .before(update_tiles),
+        );
+        app.add_systems(
+            Update,
             (
+                transfer_mesh,
                 clear_caches,
                 enforce_memory_budget,
                 sync_retained_bytes,
@@ -387,8 +449,12 @@ impl Explorer {
             drawn_under_absent_below_failed: BTreeSet::new(),
             built_while_pooled: BTreeSet::new(),
             kept_under_failed: BTreeMap::new(),
+            building_under_failed: BTreeMap::new(),
             kept_hidden: BTreeMap::new(),
+            added_layers: 0,
+            failed_layers: BTreeMap::new(),
         };
+        explorer.mock().layers = vec![FIRST_LAYER.to_string()];
         explorer.mock().loaded = Some(FxHashSet::default());
         explorer.mock().absent = all_tiles(max_zoom)
             .filter(|c| variant.is_absent_tile(*c, max_zoom))
@@ -641,6 +707,16 @@ impl Explorer {
         })
     }
 
+    /// [`KnownBug::BuiltUnderFailed`], masked: `c` was still building when
+    /// a tile above it that failed for good became selected.
+    pub(super) fn is_built_under_failed(&self, c: Coords) -> bool {
+        self.masked.masks(KnownBug::BuiltUnderFailed)
+            && self
+                .building_under_failed
+                .values()
+                .any(|building| building.contains(&c))
+    }
+
     /// Whether `c` stays drawn under a tile the descent budget leaves out.
     pub(super) fn is_kept_under_budget_culled(&self, c: Coords) -> bool {
         self.kept_under_budget_culled
@@ -717,11 +793,30 @@ impl Explorer {
         }
         world
             .entity_mut(tile)
-            .insert(TileCost { cpu: 0, gpu_est: 1 });
-        if self.variant.is_empty_tile(coords) {
-            world.get_mut::<RenderedTile>(tile).unwrap().feature_ids = Some(vec![]);
-            return;
-        }
+            .insert((TileCost { cpu: 0, gpu_est: 1 }, VectorTileGpuCost::new(1)));
+        self.spawn_features(coords, tile);
+    }
+
+    /// The worker's result for `held`, a tile's or a supplement's
+    /// `RenderedTile` entity, arrives: one feature per layer of the build,
+    /// but none of [`FIRST_LAYER`] in an empty tile.
+    fn spawn_features(&mut self, coords: Coords, held: Entity) {
+        let layers = self.mock().builds.remove(&held).unwrap();
+        let is_empty = self.variant.is_empty_tile(coords);
+        let features = layers
+            .into_iter()
+            .filter(|layer| !is_empty || layer != FIRST_LAYER)
+            .map(|layer| self.spawn_feature(layer, held))
+            .collect();
+        self.app
+            .world_mut()
+            .get_mut::<RenderedTile>(held)
+            .unwrap()
+            .feature_ids = Some(features);
+    }
+
+    fn spawn_feature(&mut self, layer: String, held: Entity) -> Entity {
+        let world = self.app.world_mut();
         let renderable = world
             .spawn(RenderableFeature::Point {
                 coordinates: Default::default(),
@@ -736,14 +831,188 @@ impl Explorer {
                 batch_length: 0,
             })
             .id();
-        let feature = world
+        world
             .spawn((
                 FeatureId(Some(renderable)),
-                LayerId("test".to_string()),
+                LayerId(layer),
                 VectorTileFeatureMarker,
+                OwningVectorTile(held),
             ))
+            .id()
+    }
+
+    /// The tiles waiting for features of added layers, with the entities
+    /// that hold them.
+    pub(super) fn supplements(&self) -> Vec<(Coords, Entity, &TileSupplement)> {
+        let tc = self
+            .app
+            .world()
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap();
+        let qt = self
+            .app
+            .world()
+            .get::<VectorTileQuadtree>(self.scene.quadtree)
+            .unwrap();
+        let mut supplements: Vec<_> = tc
+            .rendered_tile_caches
+            .iter()
+            .flat_map(|(handle, tile)| {
+                let c = qt.qt.get(*handle).unwrap().coords;
+                tc.supplements
+                    .of(handle)
+                    .iter()
+                    .map(move |s| ((c.x, c.y, c.z), *tile, s))
+            })
+            .collect();
+        supplements.sort_by_key(|(c, _, s)| (*c, s.entity));
+        supplements
+    }
+
+    /// The pending requests of the supplements, with their tile.
+    pub(super) fn supplement_requests(&self) -> Vec<(Coords, Entity)> {
+        let world = self.app.world();
+        self.supplements()
+            .into_iter()
+            .filter_map(|(c, _, s)| Some((c, s.requester()?)))
+            .filter(|(_, e)| {
+                world
+                    .get::<DataRequester>(*e)
+                    .is_some_and(|dr| dr.is_pending())
+            })
+            .collect()
+    }
+
+    /// The supplements whose build is in flight, and the renderables of the
+    /// built ones the frontend has not reported.
+    pub(super) fn unbuilt_supplements(&mut self) -> Vec<(Coords, Entity)> {
+        let held: Vec<_> = self
+            .supplements()
+            .into_iter()
+            .map(|(c, _, s)| (c, s.entity))
+            .collect();
+        let builds = &self.mock().builds;
+        held.into_iter()
+            .filter(|(_, e)| builds.contains_key(e))
+            .collect()
+    }
+
+    pub(super) fn unreported_supplements(&self) -> Vec<(Coords, Entity)> {
+        let world = self.app.world();
+        self.supplements()
+            .into_iter()
+            .flat_map(|(c, _, s)| self.renderables(s.entity).into_iter().map(move |r| (c, r)))
+            .filter(|(_, r)| !world.get::<RenderableFeature>(*r).unwrap().is_rendered())
+            .collect()
+    }
+
+    /// The data of a supplement arrives, unless the load gate is closed.
+    pub(super) fn deliver_supplement(&mut self, requester: Entity) {
+        if !self.is_load_gate_closed() {
+            self.set_status(requester, DataRequesterStatus::Success);
+        }
+    }
+
+    pub(super) fn fail_supplement(&mut self, requester: Entity) {
+        let failed = self
+            .supplements()
+            .into_iter()
+            .find(|(_, _, s)| s.requester() == Some(requester))
+            .map(|(_, tile, s)| (tile, s.layer_ids.clone()))
+            .unwrap();
+        self.failed_layers
+            .entry(failed.0)
+            .or_default()
+            .extend(failed.1);
+        self.reach.supplement_failed = true;
+        self.set_status(requester, DataRequesterStatus::Fail);
+    }
+
+    fn set_status(&mut self, requester: Entity, status: DataRequesterStatus) {
+        self.app
+            .world_mut()
+            .get_mut::<DataRequester>(requester)
+            .unwrap()
+            .status = status;
+    }
+
+    pub(super) fn construct_supplement(&mut self, coords: Coords, held: Entity) {
+        self.app
+            .world_mut()
+            .entity_mut(held)
+            .insert((TileCost { cpu: 0, gpu_est: 1 }, VectorTileGpuCost::new(1)));
+        self.spawn_features(coords, held);
+    }
+
+    /// A layer joins the source, as `prepare_layer_resource` has it.
+    pub(super) fn add_layer(&mut self) -> String {
+        self.added_layers += 1;
+        let id = format!("added{}", self.added_layers);
+        self.reach.added_while_building |= !self.unbuilt().is_empty();
+        self.mock().layers.push(id.clone());
+        let Scene {
+            source,
+            quadtree,
+            tile_cache_manager,
+            ..
+        } = self.scene;
+        let world = self.app.world_mut();
+        let layer = world
+            .spawn(LayerResources {
+                layer_id: id.clone(),
+                source,
+                quadtree,
+                tile_cache_manager,
+            })
             .id();
-        world.get_mut::<RenderedTile>(tile).unwrap().feature_ids = Some(vec![feature]);
+        world
+            .get_mut::<VectorTileSourceResources>(source)
+            .unwrap()
+            .add_layer_ref(layer);
+        // Layers added between two passes come together.
+        let mut layer_ids = world
+            .entity_mut(source)
+            .take::<AddedSourceLayers>()
+            .map_or(vec![], |added| added.layer_ids);
+        layer_ids.push(id.clone());
+        world
+            .entity_mut(source)
+            .insert(AddedSourceLayers { layer_ids });
+        id
+    }
+
+    /// Deletes the `i`-th layer of the source, but the last one left, as
+    /// `delete_mvt_layer` does.
+    pub(super) fn delete_layer(&mut self, i: u8) -> Option<String> {
+        let mock = self.mock();
+        if mock.layers.len() == 1 {
+            return None;
+        }
+        let id = mock.layers.remove(i as usize % mock.layers.len());
+        for layers in mock.builds.values_mut() {
+            layers.retain(|l| *l != id);
+        }
+        for layers in self.failed_layers.values_mut() {
+            layers.remove(&id);
+        }
+        let source = self.scene.source;
+        if let Some(mut added) = self.app.world_mut().get_mut::<AddedSourceLayers>(source) {
+            added.layer_ids.retain(|l| *l != id);
+        }
+        self.reach.deleted_while_waiting |= self
+            .supplements()
+            .iter()
+            .any(|(_, _, s)| s.layer_ids.contains(&id));
+        self.app
+            .world_mut()
+            .run_system_once_with(destroy_layer, id.clone())
+            .unwrap();
+        // A tile that had features of this layer only draws nothing now.
+        self.drawn = self.drawn_tiles();
+        for kept in self.kept_under_budget_culled.values_mut() {
+            kept.retain(|k| self.drawn.contains(k));
+        }
+        Some(id)
     }
 
     pub(super) fn report(&mut self, renderable: Entity) {
@@ -767,6 +1036,9 @@ impl Explorer {
     pub(super) fn deliver_everything(&mut self) {
         for c in self.outstanding() {
             self.deliver(c);
+        }
+        for (_, requester) in self.supplement_requests() {
+            self.deliver_supplement(requester);
         }
     }
 
@@ -843,7 +1115,13 @@ impl Explorer {
         for (_, tile) in self.unbuilt() {
             self.construct(tile);
         }
+        for (c, held) in self.unbuilt_supplements() {
+            self.construct_supplement(c, held);
+        }
         for (_, renderable) in self.unreported() {
+            self.report(renderable);
+        }
+        for (_, renderable) in self.unreported_supplements() {
             self.report(renderable);
         }
     }
@@ -921,9 +1199,23 @@ impl Explorer {
     pub(super) fn traverse_and_check(&mut self) -> Result<(), String> {
         self.record_reentries();
         let loaded_before = self.loaded_tiles();
+        let building_before: BTreeSet<Coords> = self
+            .rendered_tiles()
+            .into_iter()
+            .map(|(c, _)| c)
+            .filter(|c| !loaded_before.contains(c))
+            .collect();
         let needed_eviction = self.needs_eviction();
         let requested_before = self.mock().requests.len();
+        let waiting: Vec<(Entity, usize)> = self
+            .supplements()
+            .iter()
+            .map(|(_, tile, _)| (*tile, self.renderables(*tile).len()))
+            .collect();
+        let was_drawn = self.drawn_tiles();
         traverse(&mut self.app, &self.scene);
+        self.record_supplements(&waiting, &was_drawn);
+        self.check_layers()?;
         // Asking again for a loaded or failed tile fetches nothing.
         let mock = self.mock();
         let loaded = mock.loaded.as_ref().unwrap();
@@ -945,6 +1237,8 @@ impl Explorer {
         for &s in &target.failed {
             if let Entry::Vacant(entry) = self.kept_under_failed.entry(s) {
                 entry.insert(uppermost_under(s, &loaded_before));
+                self.building_under_failed
+                    .insert(s, uppermost_under(s, &building_before));
                 newly_selected.push(s);
             }
         }
@@ -962,6 +1256,8 @@ impl Explorer {
             })
             .collect();
         self.kept_under_failed.retain(|s, _| stands_in.contains(s));
+        self.building_under_failed
+            .retain(|s, _| stands_in.contains(s));
         self.kept_hidden.retain(|s, _| stands_in.contains(s));
         let empty = self.empty_built();
         for s in newly_selected {
@@ -1106,6 +1402,142 @@ impl Explorer {
             &absent,
             needed_eviction,
         )
+    }
+
+    /// `waiting`: per tile that waited for features before the pass, how
+    /// many it had.
+    fn record_supplements(&mut self, waiting: &[(Entity, usize)], was_drawn: &BTreeSet<Coords>) {
+        let tiles: BTreeMap<Entity, Coords> = self
+            .rendered_tiles()
+            .into_iter()
+            .map(|(c, e)| (e, c))
+            .collect();
+        for (tile, features) in waiting {
+            let Some(c) = tiles.get(tile) else {
+                self.reach.destroyed_while_waiting = true;
+                continue;
+            };
+            let joined = self.renderables(*tile).len() > *features;
+            self.reach.joined_drawn |= joined && was_drawn.contains(c);
+            self.reach.joined_empty |= joined && *features == 0;
+        }
+        let supplements = self.supplements();
+        self.reach.two_supplements |= supplements.windows(2).any(|pair| pair[0].0 == pair[1].0);
+        self.failed_layers
+            .retain(|tile, _| tiles.contains_key(tile));
+    }
+
+    /// Whatever layers were added and deleted, and in whichever order their
+    /// data came, after every pass:
+    /// - a tile has at most one feature of each layer of the source, and none
+    ///   of a deleted one;
+    /// - a layer it was built without is on its way, or its data failed to
+    ///   load;
+    /// - its features are all drawn or none, and only rendered ones are;
+    /// - a pooled tile waits for nothing: a revisit shows it whole;
+    /// - every feature and request belongs to a tile that still exists.
+    fn check_layers(&mut self) -> Result<(), String> {
+        let layers = self.mock().layers.clone();
+        let builds = self.mock().builds.clone();
+        let world = self.app.world();
+        let tc = world
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap();
+        let supplements = self.supplements();
+        let mut held: BTreeSet<Entity> = supplements.iter().map(|(_, _, s)| s.entity).collect();
+        let mut owned = BTreeSet::new();
+        for e in held.clone() {
+            let features = world.get::<RenderedTile>(e).unwrap().feature_ids.clone();
+            owned.extend(features.unwrap_or_default());
+        }
+        for (c, tile) in self.rendered_tiles() {
+            held.insert(tile);
+            let rendered = world.get::<RenderedTile>(tile).unwrap();
+            let waits: Vec<&String> = supplements
+                .iter()
+                .filter(|(_, t, _)| *t == tile)
+                .flat_map(|(_, _, s)| &s.layer_ids)
+                .collect();
+            if tc.retained.contains_key(&rendered.tile_handle) && !waits.is_empty() {
+                return Err(format!("incomplete tile pooled: {c:?} waits for {waits:?}"));
+            }
+            let features = rendered.feature_ids.clone().unwrap_or_default();
+            owned.extend(features.iter().copied());
+            let mut has: Vec<String> = features
+                .iter()
+                .map(|f| world.get::<LayerId>(*f).unwrap().0.clone())
+                .collect();
+            has.extend(builds.get(&tile).into_iter().flatten().cloned());
+            for layer in &layers {
+                let count = has.iter().filter(|l| *l == layer).count();
+                let is_waiting = waits.contains(&layer);
+                if count + usize::from(is_waiting) > 1 {
+                    return Err(format!(
+                        "layer built twice for a tile: {c:?} has {count} of {layer} (waiting: {is_waiting})"
+                    ));
+                }
+                let is_left_out = layer == FIRST_LAYER && self.variant.is_empty_tile(c)
+                    || self
+                        .failed_layers
+                        .get(&tile)
+                        .is_some_and(|failed| failed.contains(layer));
+                if count == 0 && !is_waiting && !is_left_out {
+                    return Err(format!("layer missing from a tile: {c:?} has no {layer}"));
+                }
+            }
+            if let Some(layer) = has.iter().find(|l| !layers.contains(l)) {
+                return Err(format!("deleted layer still in a tile: {c:?} has {layer}"));
+            }
+            let states: Vec<(bool, bool)> = self
+                .renderables(tile)
+                .iter()
+                .map(|r| {
+                    let renderable = world.get::<RenderableFeature>(*r).unwrap();
+                    (renderable.is_active(), renderable.is_rendered())
+                })
+                .collect();
+            let drawn = states.iter().filter(|(active, _)| *active).count();
+            if drawn > 0 && (drawn < states.len() || states.iter().any(|(_, built)| !built)) {
+                return Err(format!(
+                    "tile drawn in part: {c:?} draws {drawn} of {} features, rendered: {states:?}",
+                    states.len()
+                ));
+            }
+        }
+        for e in world.iter_entities() {
+            if e.contains::<Deleted>() {
+                continue;
+            }
+            let is_orphan = e.contains::<RenderedTile>() && !held.contains(&e.id())
+                || e.contains::<VectorTileFeatureMarker>() && !owned.contains(&e.id())
+                || e.contains::<DataRequester>()
+                    && !supplements
+                        .iter()
+                        .any(|(_, _, s)| s.requester() == Some(e.id()));
+            if is_orphan {
+                return Err(format!(
+                    "left behind: {:?} belongs to no tile (a tile: {}, a feature: {})",
+                    e.id(),
+                    e.contains::<RenderedTile>(),
+                    e.contains::<VectorTileFeatureMarker>()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Once settled, no tile waits for a layer but those whose data failed.
+    fn check_settled_layers(&self) -> Result<(), String> {
+        for (c, tile, s) in self.supplements() {
+            let failed = self.failed_layers.get(&tile);
+            if s.requester().is_some() || failed.is_none() {
+                return Err(format!(
+                    "still waiting once settled: {c:?} waits for {:?}",
+                    s.layer_ids
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn record_reach(
@@ -1262,6 +1694,7 @@ impl Explorer {
         for &c in after.difference(before) {
             if !ancestors_and_self(c).any(|a| target.contains(&a))
                 && !self.is_kept_under_failed(c)
+                && !self.is_built_under_failed(c)
                 && !self.is_under_hidden_kept(c)
                 && !self.is_parent_over_kept(c, selection)
                 && !self.starts_under_absent_below_failed(c, selection, failed)
@@ -1424,6 +1857,7 @@ impl Explorer {
             }
             return Ok(());
         }
+        self.check_settled_layers()?;
         let selection = self.selection();
         let target = &selection.tiles;
         let failed = self.mock().failed.clone();
@@ -1432,6 +1866,7 @@ impl Explorer {
         let is_selected_or_kept = |c: &Coords| {
             target.contains(c)
                 || self.is_kept_under_failed(*c)
+                || self.is_built_under_failed(*c)
                 || self.is_kept_under_budget_culled(*c) && self.is_drawn_area(*c)
                 || self.is_under_hidden_kept(*c)
                 || self.is_parent_over_kept(*c, &selection)
@@ -1596,6 +2031,42 @@ impl Explorer {
             }
         }
         Ok(())
+    }
+}
+
+/// Takes the layer down as `delete_mvt_layer` does.
+#[allow(clippy::too_many_arguments)]
+fn destroy_layer(
+    In(id): In<String>,
+    mut commands: Commands,
+    mut layer_store: ResMut<LayerStore>,
+    layers: Query<(Entity, &LayerResources)>,
+    mut qts: Query<&mut VectorTileQuadtree>,
+    mut tcs: Query<&mut TileCacheManager>,
+    features: Query<(&FeatureId, &LayerId)>,
+    batched_features: Query<&BatchedFeature>,
+    mut rendered_tiles: Query<&mut RenderedTile>,
+    mut sources: Query<&mut VectorTileSourceResources>,
+    mut source_cache: ResMut<VectorTileSourceCache>,
+) {
+    layer_store.remove(&id);
+    for (entity, resources) in &layers {
+        if resources.layer_id != id {
+            continue;
+        }
+        resources.destroy(
+            entity,
+            &LayerId(id.clone()),
+            &mut commands,
+            &mut qts,
+            &mut tcs,
+            &features,
+            &batched_features,
+            &mut rendered_tiles,
+            &mut sources,
+            &mut source_cache,
+        );
+        commands.entity(entity).despawn();
     }
 }
 

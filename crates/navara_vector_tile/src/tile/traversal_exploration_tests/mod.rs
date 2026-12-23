@@ -1,8 +1,10 @@
 //! State exploration of the vector tile traversal: random sequences of
 //! outside events ([`steps::Action`]: camera moves, max SSE changes, fetch answers
-//! and failures, frontend builds and render reports, passes) drive the real
-//! `update_tiles`, `clear_caches` and `enforce_memory_budget` systems
-//! headlessly; only the source and the frontend are mocked. Each case also
+//! and failures, frontend builds and render reports, layers added to the
+//! source and deleted, passes) drive the real `supplement_source_tiles`,
+//! `advance_supplements`, `update_tiles`, `transfer_mesh`, `clear_caches` and
+//! `enforce_memory_budget` systems headlessly; only the source and the
+//! frontend are mocked. Each case also
 //! picks a [`explorer::Variant`] of the source: a clamp-to-ground (texturized) layer,
 //! a `min_zoom` with a small descent budget, tiles that parse to no
 //! features, tiles the source has no data for (some with data under only
@@ -109,6 +111,15 @@
 //!   for good, and only selected tiles are fetched, never one the source has
 //!   no data for; a texturized tile may also stand in for selected tiles
 //!   under it.
+//!
+//! - Whatever layers were added and deleted, after every pass
+//!   ([`explorer::Explorer::check_layers`]): a tile has at most one feature
+//!   of each layer of the source and none of a deleted one; a layer it was
+//!   built without is on its way, or its data failed to load; its features
+//!   are all drawn or none; a pooled tile waits for no layer; and no
+//!   feature, request or rendered tile is left without its tile. That adding
+//!   a layer keeps the drawn tiles is the rule on drawn areas above. Once
+//!   settled, no tile waits for a layer but those whose data failed.
 //!
 //! The tile errors and the culling come from the tile geometry
 //! ([`explorer::Explorer::probe`]); the selection rule built on them is the

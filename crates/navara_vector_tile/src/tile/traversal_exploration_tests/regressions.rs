@@ -970,3 +970,21 @@ fn it_should_draw_a_texturized_tile_over_a_loading_child_where_nothing_under_it_
         "nothing covers the loading {loading:?}: drawn {drawn:?}"
     );
 }
+
+/// A layer added while a tile builds may be built before the tile is: it waits
+/// for the tile's own features and joins them.
+#[test]
+fn it_should_draw_an_added_layer_built_before_its_tile() {
+    use Action::*;
+    let actions = [
+        DeliverAndAddLayer,
+        Traverse,
+        DeliverSupplement(0),
+        Traverse,
+        ConstructSupplement(0),
+        ReportSupplement(0),
+        Traverse,
+        Traverse,
+    ];
+    run(2, false, KnownBugs::NONE, &actions).unwrap();
+}

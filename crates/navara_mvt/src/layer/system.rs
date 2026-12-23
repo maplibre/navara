@@ -21,7 +21,7 @@ use navara_layer::{DeleteMvtLayerMarker, LayerId, LayerStore, MvtLayer, UpdateMv
 use navara_material::Appearance;
 use navara_tile_component::VectorTileQuadtree;
 use navara_vector_tile::{
-    LayerResources, ReloadSourceTiles, RenderedTile, TileCacheManager, TileSource,
+    AddedSourceLayers, LayerResources, RenderedTile, TileCacheManager, TileSource,
     VectorTileSource, VectorTileSourceCache, VectorTileSourceResources,
 };
 
@@ -70,6 +70,7 @@ pub fn prepare_layer_resource(
                 let quadtree = source.quadtree;
                 let tile_cache_manager = source.tile_cache_manager;
 
+                let mut added = Vec::with_capacity(layer_entities.len());
                 for &layer_entity in &layer_entities {
                     source.add_layer_ref(layer_entity);
                     let layer_id = mvt_layers
@@ -83,6 +84,7 @@ pub fn prepare_layer_resource(
                     {
                         push_layer_info(ts, owned_layer_info(layer));
                     }
+                    added.push(layer_id.clone());
                     commands.entity(layer_entity).insert(LayerResources {
                         layer_id,
                         source: existing,
@@ -90,11 +92,11 @@ pub fn prepare_layer_resource(
                         tile_cache_manager,
                     });
                 }
-                // The source's resident tiles were rendered without the new
-                // layers, and nothing re-parses a resident tile; mark the
-                // source so `reload_source_tiles` rebuilds them with the
-                // updated layer list.
-                commands.entity(existing).insert(ReloadSourceTiles);
+                // Nothing parses a built tile again, so those of the source
+                // are given the new layers' features separately.
+                commands
+                    .entity(existing)
+                    .insert(AddedSourceLayers { layer_ids: added });
             }
         } else {
             let owned_layers: Vec<OwnedMatchedLayerInfo> = layer_entities
@@ -186,6 +188,18 @@ fn set_layer_appearances(
     .flatten()
 }
 
+/// Drops a removed layer from the parses in flight, which would finalize its
+/// features after the removal.
+#[cfg(feature = "delegated_worker")]
+fn drop_layer_from_parses(
+    parsing: &mut Query<&mut crate::geometry::MvtParseFinalizeContext>,
+    layer_id: &str,
+) {
+    for mut parse in parsing {
+        parse.appearances.retain(|(id, _)| id != layer_id);
+    }
+}
+
 fn owned_layer_info(layer: &MvtLayer) -> OwnedMatchedLayerInfo {
     let limit_layers = layer.source_layers.clone();
     OwnedMatchedLayerInfo {
@@ -258,7 +272,7 @@ pub fn update_mvt_layer(
     mut tile_sources: Query<&mut TileSource>,
     source_store: Res<navara_source::SourceStore>,
     mut qts: Query<&mut VectorTileQuadtree>,
-    tc: Query<&TileCacheManager>,
+    mut tc: Query<&mut TileCacheManager>,
     feature_ids: Query<(&FeatureId, &LayerId)>,
     batched_features: Query<&BatchedFeature>,
     mut rendered_tiles: Query<&mut RenderedTile>,
@@ -300,7 +314,7 @@ pub fn update_mvt_layer(
                     &LayerId(layer_id.clone()),
                     &mut commands,
                     &mut qts,
-                    &tc,
+                    &mut tc,
                     &feature_ids,
                     &batched_features,
                     &mut rendered_tiles,
@@ -310,6 +324,8 @@ pub fn update_mvt_layer(
                 if let Ok(mut tile_source) = tile_sources.get_mut(layer_res.source) {
                     retain_layers_except(&mut tile_source, &layer_id);
                 }
+                #[cfg(feature = "delegated_worker")]
+                drop_layer_from_parses(&mut parsing, &layer_id);
                 layer_store.remove(&layer_id);
                 // Inserted again, the layer is `Added` for `prepare_layer_resource`.
                 commands
@@ -438,18 +454,23 @@ pub fn delete_mvt_layer(
     mut commands: Commands,
     mut layer_store: ResMut<LayerStore>,
     deleted: Query<(Entity, &DeleteMvtLayerMarker)>,
+    #[cfg(feature = "delegated_worker")] mut parsing: Query<
+        &mut crate::geometry::MvtParseFinalizeContext,
+    >,
     layers: Query<(Entity, &MvtLayer, Option<&LayerResources>)>,
     feature_ids: Query<(&FeatureId, &LayerId)>,
     batched_features: Query<&BatchedFeature>,
     mut rendered_tiles: Query<&mut RenderedTile>,
     mut qts: Query<&mut VectorTileQuadtree>,
-    tc: Query<&TileCacheManager>,
+    mut tc: Query<&mut TileCacheManager>,
     mut sources: Query<&mut VectorTileSourceResources>,
     mut source_cache: ResMut<VectorTileSourceCache>,
     mut tile_sources: Query<&mut TileSource>,
 ) {
     for (e, d) in &deleted {
         layer_store.remove(&d.0);
+        #[cfg(feature = "delegated_worker")]
+        drop_layer_from_parses(&mut parsing, &d.0);
 
         for (layer_entity, layer, resource) in &layers {
             if layer.layer_id != d.0 {
@@ -461,7 +482,7 @@ pub fn delete_mvt_layer(
                     &LayerId(layer.layer_id.clone()),
                     &mut commands,
                     &mut qts,
-                    &tc,
+                    &mut tc,
                     &feature_ids,
                     &batched_features,
                     &mut rendered_tiles,
@@ -483,6 +504,7 @@ pub fn delete_mvt_layer(
 #[cfg(all(test, feature = "delegated_worker"))]
 mod test {
     use bevy_app::{App, Update};
+    use bevy_ecs::schedule::IntoScheduleConfigs;
     use navara_component::OrderByDistance;
     use navara_feature_component::polygon::PolygonMarker;
     use navara_feature_component::polyline::PolylineMarker;
@@ -645,6 +667,129 @@ mod test {
         // The parse takes the source's updated appearances, not a copy.
         assert!(Arc::ptr_eq(&appearances[0].1, &source_appearances));
         assert_eq!(*appearances[1].1, vec![polyline(OLD)]);
+    }
+
+    /// A layer deleted while a tile parses gets no features of it once the
+    /// parse is done; the other layers of the tile keep theirs.
+    #[test]
+    fn delete_drops_the_layer_from_the_parses_in_flight() {
+        let mut app = App::new();
+        app.init_resource::<LayerStore>();
+        app.init_resource::<navara_vector_tile::VectorTileSourceCache>();
+        app.add_systems(Update, delete_mvt_layer);
+
+        let world = app.world_mut();
+        let rendered_tile = world.spawn_empty().id();
+        let parse = world
+            .spawn(MvtParseFinalizeContext {
+                rendered_tile,
+                tile_handle: 0,
+                tile_extent: None,
+                order: OrderByDistance {
+                    sse: 0.,
+                    distance: 0.,
+                },
+                appearances: vec![
+                    ("layer".to_string(), Arc::new(vec![polyline(OLD)])),
+                    ("other".to_string(), Arc::new(vec![polyline(OLD)])),
+                ],
+                pbf_handle: 0,
+                shared_pbf: false,
+            })
+            .id();
+        world.spawn(DeleteMvtLayerMarker("layer".to_string()));
+
+        app.update();
+
+        let context = app.world().get::<MvtParseFinalizeContext>(parse).unwrap();
+        let layers: Vec<&str> = context
+            .appearances
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(layers, ["other"]);
+    }
+
+    /// An update that moves a layer to another source takes it out of the
+    /// parses in flight, which build the tiles of the source it leaves.
+    #[test]
+    fn an_update_to_another_source_drops_the_layer_from_the_parses_in_flight() {
+        let scatter = |density: f32| {
+            Appearance::Scatter(navara_material::ScatterMaterial {
+                density,
+                ..Default::default()
+            })
+        };
+        let mut app = App::new();
+        app.init_resource::<LayerStore>();
+        app.init_resource::<navara_vector_tile::VectorTileSourceCache>();
+        let mut sources = navara_source::SourceStore::new();
+        sources.add(
+            "s".to_string(),
+            navara_source::Source::VectorTile(navara_source::VectorTileSource {
+                source_id: "s".to_string(),
+                url: "https://example.com/{z}/{x}/{y}.pbf".to_string(),
+                min_zoom: 0,
+                max_zoom: 14,
+                overscaled_max_zoom: 20,
+                max_sse: 2.,
+                dynamic_sse_scale: None,
+                crs: None,
+            }),
+        );
+        app.insert_resource(sources);
+        app.add_systems(Update, (update_mvt_layer, prepare_layer_resource).chain());
+        let layer = app
+            .world_mut()
+            .spawn(MvtLayer {
+                layer_id: "layer".to_string(),
+                source_id: Some("s".to_string()),
+                source_layers: None,
+                appearances: vec![scatter(1.)],
+                crs: None,
+            })
+            .id();
+        app.update();
+
+        let world = app.world_mut();
+        let source = world.get::<LayerResources>(layer).unwrap().source;
+        let rendered_tile = world.spawn_empty().id();
+        let parse = world
+            .spawn(MvtParseFinalizeContext {
+                rendered_tile,
+                tile_handle: 0,
+                tile_extent: None,
+                order: OrderByDistance {
+                    sse: 0.,
+                    distance: 0.,
+                },
+                appearances: vec![
+                    ("layer".to_string(), Arc::new(vec![scatter(1.)])),
+                    ("other".to_string(), Arc::new(vec![polyline(OLD)])),
+                ],
+                pbf_handle: 0,
+                shared_pbf: false,
+            })
+            .id();
+        world.spawn(UpdateMvtLayerMarker {
+            layer_id: "layer".to_string(),
+            appearance: scatter(100_000.),
+        });
+        app.update();
+
+        let world = app.world();
+        assert_ne!(
+            world.get::<LayerResources>(layer).unwrap().source,
+            source,
+            "precondition: the update moved the layer"
+        );
+        let context = world.get::<MvtParseFinalizeContext>(parse).unwrap();
+        let layers: Vec<&str> = context
+            .appearances
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(layers, ["other"]);
     }
 }
 

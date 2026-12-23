@@ -203,7 +203,7 @@ pub fn delete_geo_json_layer(
     all_batched_features: Query<&BatchedFeature>,
     mut rendered_tiles: Query<&mut RenderedTile>,
     mut qts: Query<&mut VectorTileQuadtree>,
-    tc: Query<&TileCacheManager>,
+    mut tc: Query<&mut TileCacheManager>,
     mut sources: Query<&mut VectorTileSourceResources>,
     mut source_cache: ResMut<VectorTileSourceCache>,
 ) {
@@ -222,7 +222,7 @@ pub fn delete_geo_json_layer(
                     &LayerId(layer.layer_id.clone()),
                     &mut commands,
                     &mut qts,
-                    &tc,
+                    &mut tc,
                     &feature_ids,
                     &all_batched_features,
                     &mut rendered_tiles,
