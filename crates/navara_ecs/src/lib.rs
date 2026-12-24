@@ -1272,23 +1272,19 @@ impl App {
     }
 
     /// Distance in meters from the camera to the drawn surface at the center
-    /// of the view as zooms change it
-    /// ([`navara_tile::ViewSurface::zoom_distance`]): the one
-    /// [`Self::get_surface_zoom_level`] takes its zoom from while
-    /// [`Self::surface_zoom_settled`]; otherwise the last settled one, moved
-    /// by the user's zooms since: a pinch or wheel zoom moves it, and a drag,
-    /// tilt, twist or collision lift keeps it. A depth below the ground, and
-    /// a programmatic move while the terrain under it still decodes, leave it
-    /// as it settled until the next settled measurement. `None` where no
-    /// settled measurement met a surface, or a zoom carried the camera past
-    /// it.
+    /// of the view, which [`Self::get_surface_zoom_level`] takes its zoom
+    /// from ([`navara_tile::ViewSurface`]): at most the camera's height above
+    /// the drawn ground under it, or above the surface met where that is
+    /// greater, over the sine of 15 degrees, and, while a user's drag or tilt
+    /// moves the camera, to the height of the surface it started on.
+    /// `None` where the view ray meets no surface.
     pub fn get_camera_target_distance(&self) -> Option<FloatType> {
-        let distance = self
+        let hit = self
             .app
             .world()
             .get_resource::<navara_tile::ViewSurface>()?
-            .zoom_distance()?;
-        (distance > 0.).then_some(distance)
+            .hit?;
+        (hit.distance > 0.).then_some(hit.distance)
     }
 
     /// Web Mercator zoom level of the drawn surface at the center of the view:
@@ -1297,9 +1293,13 @@ impl App {
     /// ellipsoid, or, from below the drawn ground, the camera's depth from it.
     /// While a user's drag or tilt moves the camera, until it comes to rest,
     /// the distance is to the height of the surface the motion started on
-    /// ([`navara_tile::ViewSurface`]).
+    /// ([`navara_tile::ViewSurface`]). The distance is at most the camera's
+    /// height above the drawn ground under it, or above the surface met where
+    /// that is greater, over the sine of 15 degrees, so that a view near the
+    /// horizon does not measure to ground ever farther away.
     /// Equal to [`Self::get_zoom_level`] without terrain while the camera is
-    /// above the ellipsoid; below it, the depth is used where
+    /// above the ellipsoid and the view ray at least 15 degrees below the
+    /// horizontal, about; below the ellipsoid, the depth is used where
     /// [`Self::get_zoom_level`] measures to the far side of the globe. `None`
     /// where the view ray meets no surface, or, during such a motion, does
     /// not meet that height.

@@ -1,7 +1,11 @@
 /// Without terrain, the zoom draped lines are baked at is the camera's
 /// zoom, for the camera poses a frontend sets, through the systems the
 /// app runs: views near the poles, across the antimeridian, just below and
-/// above the horizon (where both are `None`) and from space.
+/// above the horizon (where both are `None`) and from space. A view nearer
+/// the horizon than 15 degrees measures no farther than the camera's height
+/// over the sine of that angle, to a point of the view ray nearer the camera
+/// than the ellipsoid (at another latitude, which near a pole can lower the
+/// zoom), so there the distance is that cap.
 #[test]
 fn without_terrain_the_surface_zoom_is_the_camera_zoom() {
     let mut app = crate::App::new();
@@ -9,20 +13,20 @@ fn without_terrain_the_surface_zoom_is_the_camera_zoom() {
     app.update(0.);
     let mut met = 0;
     let mut missed = 0;
-    for (lng, lat, height, heading, pitch) in [
-        (138.6, 34.85, 20., 0., -90.),
-        (138.6, 34.85, 5000., 200., -25.),
-        (139.7, 35.7, 900., 64., -36.),
-        (0., 60., 2_000_000., 30., -60.),
-        (0., 89.99, 3000., 0., -30.),
-        (45., -89.99, 3000., 180., -10.),
-        (179.99, 10., 8000., 90., -20.),
-        (-179.99, -10., 8000., 270., -20.),
+    for (lng, lat, height, heading, pitch, capped) in [
+        (138.6, 34.85, 20., 0., -90., false),
+        (138.6, 34.85, 5000., 200., -25., false),
+        (139.7, 35.7, 900., 64., -36., false),
+        (0., 60., 2_000_000., 30., -60., false),
+        (0., 89.99, 3000., 0., -30., false),
+        (45., -89.99, 3000., 180., -10., true),
+        (179.99, 10., 8000., 90., -20., false),
+        (-179.99, -10., 8000., 270., -20., false),
         // The horizon dips about 2.27 degrees from 5,000 m.
-        (138.6, 34.85, 5000., 200., -2.4),
-        (138.6, 34.85, 5000., 200., -2.2),
-        (138.6, 34.85, 5000., 200., 10.),
-        (138.6, 34.85, 20_000_000., 30., -90.),
+        (138.6, 34.85, 5000., 200., -2.4, true),
+        (138.6, 34.85, 5000., 200., -2.2, false),
+        (138.6, 34.85, 5000., 200., 10., false),
+        (138.6, 34.85, 20_000_000., 30., -90., false),
     ] {
         app.change_camera(
             Some(vec![lng, lat, height]),
@@ -33,11 +37,19 @@ fn without_terrain_the_surface_zoom_is_the_camera_zoom() {
         );
         app.update(16.);
         let zoom = app.get_zoom_level(Some(512.));
-        assert_eq!(
-            app.get_surface_zoom_level(Some(512.)),
-            zoom,
-            "{lng}, {lat}, {height} m, heading {heading}, pitch {pitch}"
-        );
+        let surface_zoom = app.get_surface_zoom_level(Some(512.));
+        let pose = format!("{lng}, {lat}, {height} m, heading {heading}, pitch {pitch}");
+        if capped {
+            let cap = height / (std::f64::consts::PI / 12.).sin();
+            let distance = app.get_camera_target_distance();
+            assert!(
+                distance.is_some_and(|distance| (distance - cap).abs() <= 1e-6 * cap),
+                "{pose}: distance {distance:?}, cap {cap}"
+            );
+            assert!(surface_zoom.is_some(), "{pose}");
+        } else {
+            assert_eq!(surface_zoom, zoom, "{pose}");
+        }
         if zoom.is_some() {
             met += 1;
         } else {

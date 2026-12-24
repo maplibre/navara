@@ -274,10 +274,6 @@ pub struct CameraController {
     /// surface measured at the center of the view keeps the height it had
     /// when the motion started (`navara_tile::ViewSurface`).
     pub gesture_moving: bool,
-    /// How far (meters) zooms have moved the camera back along its view ray,
-    /// in all (negative: forward); only differences between two frames
-    /// mean anything.
-    pub zoomed: FloatType,
     /// Without collision detection, a point the frontend measured that a
     /// zoom carried the camera past along its view ray: the surface behind
     /// the camera, which zoom scales with both ways while the camera stays on
@@ -629,7 +625,6 @@ impl Default for CameraController {
             gesture_anchor_left_view: false,
             camera_animating: false,
             gesture_moving: false,
-            zoomed: 0.,
             surface_behind: None,
             sample_since_move: false,
             lift: 0.,

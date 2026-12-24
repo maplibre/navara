@@ -6,7 +6,8 @@ import type { TileHandle } from "@navaramap/core";
  * A line's width is in CSS pixels at the view's zoom, as MapLibre's
  * `line-width`. That zoom is the engine's `getSurfaceZoomLevel`, measured to
  * the terrain drawn at the center of the view rather than to the ellipsoid,
- * so a line on a sea floor far below the camera keeps its width; while a
+ * so a line on a sea floor far below the camera keeps its width, and capped
+ * for a view near the horizon, so lines near the camera stay narrow; while a
  * user's drag or tilt moves the camera, to the height of the terrain it
  * started on, so ground the view sweeps across does not re-bake the lines.
  * A terrain tile spans `512 · 2^zoom · mercatorWidth` pixels of a MapLibre

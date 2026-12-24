@@ -278,7 +278,15 @@ The zoom a line's width refers to is `getSurfaceZoomLevel`, not the camera's
 zoom: it is measured to where the view ray meets the drawn terrain
 (`ViewSurface`, `crates/navara_tile/src/terrain/view_surface.rs`), so a line
 on a sea floor far below the camera, or seen from below the ellipsoid, keeps
-its width. While a user's drag or tilt moves the camera
+its width. The distance is at most the camera's height above the drawn ground
+under it (or above the surface met, where that is greater) over the sine of
+15 degrees: a view near the horizon would otherwise measure to ground tens of
+kilometers away, and bake lines so wide that the ground near the camera, a
+few hundred meters away, drowns in them. Once the view ray lies within that
+angle of the horizon, the zoom stays as the camera tilts further, as
+MapLibre's stays at any tilt, and lines on the ground under the camera are
+drawn at most about four times their width. While a user's drag or
+tilt moves the camera
 (`CameraController::gesture_moving`: from its first move, through its
 inertia, to the frame the camera comes to rest), the zoom is measured to the
 height of the surface the motion started on instead. A pan in a valley would

@@ -1066,14 +1066,12 @@ impl Core {
     }
 
     /// Distance in meters from the camera to the drawn surface at the center
-    /// of the view as zooms change it: the one `getSurfaceZoomLevel` takes
-    /// its zoom from while `isSurfaceZoomSettled`; otherwise the last settled
-    /// one, moved by the user's zooms since: a pinch or wheel zoom moves it,
-    /// and a drag, tilt, twist or collision lift keeps it. A depth below the
-    /// ground, and a programmatic move while the terrain under it still
-    /// decodes, leave it as it settled until the next settled measurement.
-    /// Returns `undefined` where no settled measurement met a surface, or a
-    /// zoom carried the camera past it.
+    /// of the view, which `getSurfaceZoomLevel` takes its zoom from: at most
+    /// the camera's height above the drawn ground under it, or above the
+    /// surface met where that is greater, over the sine of 15 degrees, and,
+    /// while a user's drag or tilt moves the camera, to the height of the
+    /// surface it started on. Returns `undefined` where the view ray
+    /// meets no surface.
     #[wasm_bindgen(js_name = getCameraTargetDistance)]
     pub fn get_camera_target_distance(&self) -> Option<FloatType> {
         self.app.get_camera_target_distance()
@@ -1085,10 +1083,14 @@ impl Core {
     /// ground above the camera). While a user's drag or tilt moves the
     /// camera, until it comes to rest, it is measured to the height of the
     /// surface the motion started on, so ground the view sweeps across does
-    /// not make it jump. Equal to `getZoomLevel` without terrain while the
-    /// camera is above the ellipsoid. Draped lines are baked at it. Returns
-    /// `undefined` where the view ray meets no surface, or, during such a
-    /// motion, does not meet that height.
+    /// not make it jump. The distance is at most the camera's height above
+    /// the drawn ground under it, or above the surface met where that is
+    /// greater, over the sine of 15 degrees, so that a view near the horizon
+    /// does not measure to ground ever farther away. Equal to `getZoomLevel`
+    /// without terrain while the camera is above the ellipsoid and looks at
+    /// least about 15 degrees below the horizontal. Draped lines are baked at
+    /// it. Returns `undefined` where the view ray meets no surface, or, during
+    /// such a motion, does not meet that height.
     #[wasm_bindgen(js_name = getSurfaceZoomLevel)]
     pub fn get_surface_zoom_level(&mut self, tile_size_px: Option<FloatType>) -> Option<FloatType> {
         self.app.get_surface_zoom_level(tile_size_px)
