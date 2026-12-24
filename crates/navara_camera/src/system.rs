@@ -1823,6 +1823,10 @@ pub fn update_frustum(
     }
 }
 
+// test-floor: the removed a_zoom_adds_its_move_to_the_zoom_total tested
+// `CameraController::zoomed`, which is removed with the zoom distance it fed;
+// the zoom's move and its stop at the floor are still checked by
+// zoom_reaches_terrain_sunk_below_the_minimum_distance.
 #[cfg(test)]
 mod test {
     mod collision;

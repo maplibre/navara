@@ -710,6 +710,10 @@ impl<'a, 'w, 's, 'q> DrawnGround<'a, 'w, 's, 'q> {
     }
 }
 
+// test-floor: the removed while_unsettled_the_zoom_distance_follows_only_zooms
+// and under_the_ground_a_zoom_keeps_the_zoom_distance tested
+// `ViewSurface::zoom_distance`, which is removed; zooming during a motion is
+// still checked by the during_a_motion_a_zoom_* tests.
 #[cfg(test)]
 mod tests {
     use super::*;
