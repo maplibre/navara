@@ -87,14 +87,14 @@
     }
   },
   "devDependencies": {
-    "@antithesishq/bombadil": "0.8.1",
+    "@antithesishq/bombadil": "0.9.0",
     "@cesium/engine": "26.7.0",
     "@navaramap/three": "workspace:*",
     "@types/node": "26.6.12",
-    "@types/three": "0.187.0",
+    "@types/three": "0.188.0",
     "playwright": "1.66.0",
     "proj4": "2.23.0",
     "sharp": "0.35.6",
-    "three": "0.187.0"
+    "three": "0.188.0"
   }
 }

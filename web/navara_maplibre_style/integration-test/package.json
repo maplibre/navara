@@ -24,13 +24,13 @@
     "@navaramap/three": "workspace:*",
     "@navaramap/three-default-plugin": "workspace:*",
     "postprocessing": "6.39.6",
-    "three": "0.187.0"
+    "three": "0.188.0"
   },
   "devDependencies": {
-    "@maplibre/maplibre-gl-style-spec": "27.5.0",
+    "@maplibre/maplibre-gl-style-spec": "27.7.0",
     "@playwright/test": "1.66.0",
     "@types/node": "26.6.12",
-    "@types/three": "0.187.0",
+    "@types/three": "0.188.0",
     "pixelmatch": "8.0.0",
     "sharp": "0.35.6",
     "tsx": "4.23.16"

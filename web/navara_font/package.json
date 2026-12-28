@@ -49,7 +49,7 @@
     "@navaramap/worker": "workspace:*"
   },
   "devDependencies": {
-    "@types/three": "0.187.0",
-    "three": "0.187.0"
+    "@types/three": "0.188.0",
+    "three": "0.188.0"
   }
 }
