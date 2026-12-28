@@ -52,12 +52,9 @@ dependencies = [
 
 [[package]]
 name = "approx"
-version = "0.7.0"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b26ef1abb587d09002f7f3167b3fffc877cbcbb4639fb6c1a701579b4510757a"
-dependencies = [
- "paste",
-]
+checksum = "28ac12ddbd5e72509982e9f80db596a54bbf212bf464cfffd33a91c19f210c49"
 
 [[package]]
 name = "array-init"
@@ -1623,7 +1620,7 @@ dependencies = [
 name = "martini"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "image",
  "navara_math",
 ]
@@ -1767,7 +1764,7 @@ dependencies = [
 name = "navara_b3dm"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "binrw",
  "navara_bin",
  "navara_glb",
@@ -1801,7 +1798,7 @@ dependencies = [
 name = "navara_camera"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "bevy_app",
  "bevy_ecs",
  "bevy_input",
@@ -1819,7 +1816,7 @@ dependencies = [
 name = "navara_cesium3dtiles"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "bevy_app",
  "bevy_ecs",
  "bevy_log",
@@ -1875,7 +1872,7 @@ dependencies = [
 name = "navara_core"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "bevy_ecs",
  "bevy_log",
  "navara_math",
@@ -1978,7 +1975,7 @@ dependencies = [
 name = "navara_feature"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "bevy_app",
  "bevy_ecs",
  "bevy_log",
@@ -2092,7 +2089,7 @@ dependencies = [
 name = "navara_geojson_vt"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "geojson",
  "navara_quadtree",
  "proptest",
@@ -2105,7 +2102,7 @@ dependencies = [
 name = "navara_geometry"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "bevy_ecs",
  "bevy_log",
  "earcutr",
@@ -2121,7 +2118,7 @@ dependencies = [
 name = "navara_glb"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "binrw",
  "navara_bin",
  "serde",
@@ -2194,7 +2191,7 @@ dependencies = [
 name = "navara_math"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "bevy_ecs",
  "bevy_math",
  "bevy_transform",
@@ -2279,7 +2276,7 @@ dependencies = [
 name = "navara_occluder"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "bevy_app",
  "bevy_ecs",
  "bevy_log",
@@ -2330,7 +2327,7 @@ dependencies = [
 name = "navara_pnts"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "binrw",
  "navara_bin",
  "serde",
@@ -2341,7 +2338,7 @@ dependencies = [
 name = "navara_property"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "serde",
  "serde_json",
 ]
@@ -2428,7 +2425,7 @@ dependencies = [
 name = "navara_tile_component"
 version = "0.1.0"
 dependencies = [
- "approx 0.7.0",
+ "approx 0.7.2",
  "bevy_app",
  "bevy_ecs",
  "bevy_log",
@@ -3473,9 +3470,9 @@ dependencies = [
 
 [[package]]
 name = "smallvec"
-version = "1.16.6"
+version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "smol_str"
