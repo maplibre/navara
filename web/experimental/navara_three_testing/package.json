@@ -92,7 +92,7 @@
     "@navaramap/three": "workspace:*",
     "@types/node": "26.6.12",
     "@types/three": "0.187.0",
-    "playwright": "1.66.0",
+    "playwright": "1.66.1",
     "proj4": "2.23.0",
     "sharp": "0.35.6",
     "three": "0.187.0"

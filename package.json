@@ -54,7 +54,7 @@
   },
   "devDependencies": {
     "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",
-    "@microsoft/api-extractor": "7.61.1",
+    "@microsoft/api-extractor": "7.61.2",
     "@navaramap/engine": "workspace:*",
     "@navaramap/engine-api": "workspace:*",
     "@navaramap/engine-font-worker": "workspace:*",
@@ -79,7 +79,7 @@
     "shadcn": "4.24.1",
     "typescript": "7.0.2",
     "unplugin-dts": "1.1.2",
-    "vite": "8.4.4",
+    "vite": "8.4.5",
     "vite-plugin-top-level-await": "1.6.0",
     "vite-plugin-wasm": "3.6.0",
     "vite-tsconfig-paths": "6.1.1",
