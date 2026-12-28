@@ -48,9 +48,9 @@
     "@navaramap/three-default-plugin": "workspace:*",
     "@types/geojson": "7946.0.16",
     "@types/node": "26.6.12",
-    "@types/three": "0.187.0",
+    "@types/three": "0.188.0",
     "postprocessing": "6.39.6",
     "temporal-polyfill": "1.0.9",
-    "three": "0.187.0"
+    "three": "0.188.0"
   }
 }
