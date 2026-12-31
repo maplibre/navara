@@ -69,6 +69,8 @@ import type { SlotPlan } from "../../tileTexture/SlotPlanner";
 import { TileTextureCompositor } from "../../tileTexture/TileTextureCompositor";
 import type { AtlasFactory, CompositeAtlas } from "../../tileTexture/types";
 
+import { ensureTileSlotUniforms } from "./tileMaterial";
+
 import { TileMesh } from ".";
 
 // The package barrel pulled in by tile.ts initializes a worker pool at module
@@ -358,6 +360,7 @@ function initSlots(tile: TileMesh) {
   ud.isElevationHeatmaps = {
     value: Array.from({ length: MAX_TEXTURES }, (_, i) => i === HEATMAP_SLOT),
   };
+  ensureTileSlotUniforms(tile.material, MAX_TEXTURES);
   ud.shows.value[COLOR_SLOT] = 1;
   ud.shows.value[HEATMAP_SLOT] = 1;
   syncMaterialSlots(tile);

@@ -5,6 +5,7 @@ import {
   RGBAFormat,
   SRGBColorSpace,
   type Texture,
+  type Vector4,
   WebGLRenderTarget,
 } from "three";
 
@@ -417,20 +418,20 @@ export class BakedRasterDrapeResolver implements RasterDrapeResolver {
   private bakeSlots() {
     const { loadedTexs } = this.host;
     const ud = this.host.material().userData;
-    // The decoder's no-data color: painted under a baked heatmap's sources so
-    // uncovered regions decode as "no elevation" (rendered transparent by the
-    // composite) — the DEM alpha channel is never used for coverage.
-    const noDataColor =
-      demNoDataColorBytes(
-        ud.elevationRGBScaler?.value ?? { x: 0, y: 0, z: 0 },
-        ud.elevationMinMaxHeightAndBoundary?.value.z ?? 0,
-      ) ?? undefined;
     const bakeSlots: (RasterBakeSlot | undefined)[] = this.bakedSlotIndices.map(
-      (_, ordinal) => {
+      (absSlot, ordinal) => {
         const slot = this.rasterSlots[ordinal];
         // No resolved sources → no live render target for this ordinal.
         if (!slot?.sources.length) return undefined;
         const isElevationHeatmap = this.bakedSlotIsHeatmap[ordinal];
+        let noDataColor: RasterBakeSlot["noDataColor"];
+        if (isElevationHeatmap) {
+          // The composite decodes uncovered texels with this material slot's
+          // decoder. Direct textures and hillshades have no bake ordinal.
+          const decoder: Vector4 =
+            ud.elevationRGBScalersAndBoundaries.value[absSlot];
+          noDataColor = demNoDataColorBytes(decoder, decoder.w) ?? undefined;
+        }
         // Loaded textures only; a slot whose textures are all still decoding
         // keeps its (cleared + no-data-painted) target until they land.
         const sources = slot.sources.flatMap((s) => {
@@ -441,7 +442,7 @@ export class BakedRasterDrapeResolver implements RasterDrapeResolver {
         });
         return {
           isElevationHeatmap,
-          noDataColor: isElevationHeatmap ? noDataColor : undefined,
+          noDataColor,
           sources,
         };
       },
