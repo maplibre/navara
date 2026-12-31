@@ -5,6 +5,7 @@ import {
   NoColorSpace,
   SRGBColorSpace,
   type Texture,
+  Vector4,
   type WebGLRenderTarget,
 } from "three";
 import { describe, expect, it, vi } from "vitest";
@@ -63,13 +64,17 @@ function makeResolver({
     textures: { value: textures },
     isHillshades: { value: [] as boolean[] },
     isElevationHeatmaps: { value: [] as boolean[] },
+    elevationRGBScalersAndBoundaries: {
+      value: Array.from({ length: slots }, () => new Vector4(0, 0, 0, 0)),
+    },
   };
   const material = { userData };
   let handed = sources;
   let revision = 0;
   const loadedTexs = new Map<string, Texture>();
   const getRasterTileStates = vi.fn(() => handed.map(rasterTileState));
-  const renderRasterTiles = vi.fn();
+  const renderRasterTiles =
+    vi.fn<RasterDrapeHost["compositor"]["renderRasterTiles"]>();
   const resolver = new BakedRasterDrapeResolver({
     handle: 1n,
     tileHandler: { rasterRevision: () => revision, getRasterTileStates },
@@ -208,6 +213,78 @@ describe("BakedRasterDrapeResolver kind flip", () => {
 
 const s1: Source = { ordinal: 0, ind: 1 };
 const s2: Source = { ordinal: 0, ind: 2 };
+
+describe("BakedRasterDrapeResolver no-data underlay", () => {
+  const gsi = {
+    decoder: new Vector4(65536, 256, 1, 8388608),
+    rgb: [128, 0, 0],
+  };
+  const mapbox = {
+    decoder: new Vector4(65536, 256, 1, 10000),
+    rgb: [0, 39, 16],
+  };
+  const terrarium = {
+    decoder: new Vector4(256, 1, 1 / 256, 0),
+    rgb: [0, 0, 0],
+  };
+
+  it("paints the GSI no-data color both while the source decodes and when it arrives", () => {
+    const r = makeResolver();
+    r.userData.isElevationHeatmaps.value[0] = true;
+    r.userData.elevationRGBScalersAndBoundaries.value[0] = gsi.decoder;
+    r.syncMaterialSlots();
+    r.resolver.update();
+    r.load(s1);
+    r.resolver.update();
+
+    expect(
+      r.renderRasterTiles.mock.calls.map(([slots]) => slots[0]),
+    ).toMatchObject([
+      { noDataColor: gsi.rgb, sources: [] },
+      { noDataColor: gsi.rgb, sources: [{ texture: r.loadedTexs.get("1_0") }] },
+    ]);
+  });
+
+  it("uses the material slot for each heatmap even when direct and hillshade slots precede them", () => {
+    for (const layers of [
+      [gsi, mapbox, terrarium],
+      [terrarium, gsi, mapbox],
+    ]) {
+      const sources = layers.map((_, ordinal) => ({
+        ordinal,
+        ind: ordinal + 1,
+      }));
+      const r = makeResolver({ slots: 5, sources });
+      r.userData.isHillshades.value[1] = true;
+      layers.forEach(({ decoder }, i) => {
+        r.userData.isElevationHeatmaps.value[i + 2] = true;
+        r.userData.elevationRGBScalersAndBoundaries.value[i + 2] = decoder;
+      });
+      r.syncMaterialSlots(["9_0", null, null, null, null]);
+      r.load(...sources);
+      r.resolver.update();
+
+      const [slots] = r.renderRasterTiles.mock.calls[0];
+      expect(slots.map((slot) => slot?.noDataColor)).toEqual(
+        layers.map((layer) => layer.rgb),
+      );
+    }
+  });
+
+  it("skips the underlay for a color layer and a heatmap with no representable boundary", () => {
+    const r = makeResolver({ slots: 2, sources: [s1, { ordinal: 1, ind: 2 }] });
+    r.userData.isElevationHeatmaps.value[1] = true;
+    r.userData.elevationRGBScalersAndBoundaries.value[1].set(1, 1, 1, 100000);
+    r.syncMaterialSlots();
+    r.resolver.update();
+
+    const [slots] = r.renderRasterTiles.mock.calls[0];
+    expect(slots).toMatchObject([
+      { isElevationHeatmap: false, noDataColor: undefined },
+      { isElevationHeatmap: true, noDataColor: undefined },
+    ]);
+  });
+});
 
 // Faults planted by hand in `rasterDrapeResolver.ts` and `drapeResolver.ts`,
 // and the tests here that failed on each (the property at its PR seed):
